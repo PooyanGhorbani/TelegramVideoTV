@@ -19,7 +19,7 @@ jobs:
       - name: Apply Pooyan TV changes
         run: |
           set -e
-          test "$(git rev-parse HEAD^{tree})" = cef5a6cc91670123c809df23f1fd02e0c16bcd03
+          test "$(git rev-parse HEAD)" = cef5a6cc91670123c809df23f1fd02e0c16bcd03
           python3 - <<'PY'
           from pathlib import Path
           import hashlib
