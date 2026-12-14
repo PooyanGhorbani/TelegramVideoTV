@@ -15,6 +15,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
@@ -23,13 +27,13 @@ jobs:
           set -eu
           mkdir -p src/com/pooyan/tv/demo2 res/raw res/drawable gen classes dex dist
           cat > AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pooyan.tv.demo2" android:versionCode="3" android:versionName="2.0-demo3">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="32"/>
            <uses-permission android:name="android.permission.INTERNET"/>
            <uses-feature android:name="android.software.leanback" android:required="false"/>
            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
            <application android:label="Pooyan TV 2 Demo" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon" android:banner="@drawable/banner" android:allowBackup="false" android:supportsRtl="true">
-            <activity android:name=".MainActivity" android:screenOrientation="landscape" android:exported="true">
+            <activity android:name="com.pooyan.tv.demo2.MainActivity" android:screenOrientation="landscape" android:exported="true">
              <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
              <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             </activity>
@@ -64,7 +68,7 @@ jobs:
               private String page="home", query="";
               private int featured=0;
               private TextView firstContent;
-              private VideoView player;
+              private androidx.media3.exoplayer.ExoPlayer player;
               private int playing=-1;
               private boolean playingNow=false;
               private int u(float n){return Math.max(1,Math.round(n*scale));}
@@ -383,7 +387,7 @@ jobs:
                       View overlay=new View(this);overlay.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x00000000,0x11000000,0xee000000},0));card.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
                       TextView label=text(NAMES[i],20,WHITE,true);label.setPadding(u(8),0,u(8),u(8));card.addView(label,new FrameLayout.LayoutParams(-1,u(44),Gravity.BOTTOM));
                       TextView badge=text("HD",11,WHITE,true);badge.setGravity(Gravity.CENTER);badge.setBackground(shape(0xffb51b28,4,0));FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(u(28),u(18),Gravity.TOP|Gravity.RIGHT);bp.topMargin=u(7);bp.rightMargin=u(7);card.addView(badge,bp);
-                      if(progress.containsKey(i)){View bar=new View(this);bar.setBackgroundColor(RED);FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(u(202*Math.min(1f,progress.get(i)/12000f)),u(3),Gravity.BOTTOM|Gravity.LEFT);card.addView(bar,pp);}
+                      if(progress.containsKey(i)){View bar=new View(this);bar.setBackgroundColor(RED);FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(u(202*Math.min(1f,progress.get(i)/45000f)),u(3),Gravity.BOTTOM|Gravity.LEFT);card.addView(bar,pp);}
                       card.setOnFocusChangeListener((v,f)->{v.setForeground(f?shape(0x00000000,10,0xffff5d6e):null);v.animate().scaleX(f?1.045f:1f).scaleY(f?1.045f:1f).setDuration(130).start();v.setTranslationZ(f?u(5):0);});
                       card.setOnClickListener(v->details(i));
                   }
@@ -400,21 +404,215 @@ jobs:
               private void settings(){
                   new AlertDialog.Builder(this).setTitle("Pooyan TV 2.0 Demo").setMessage("حالت آفلاین • بدون سرور و بدون ورود\nمحتوا و تصاویر نمونه هستند.\nنسخه مخصوص آزمایش رابط تلویزیون.").setPositiveButton("بستن",null).show();
               }
+              private FrameLayout playbackRoot;
+              private LinearLayout playerOverlay;
+              private TextView playerToggle,playerTime,playerTitle,playerState;
+              private SeekBar playerSeek;
+              private final android.os.Handler playbackHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+              private boolean controlsVisible=false, userSeeking=false;
+              private int playbackGeneration=0;
+              private final Runnable hideControls=()->{
+                  if(playingNow&&player!=null&&player.isPlaying()&&!userSeeking)hidePlayerControls();
+              };
+              private final Runnable playbackTick=new Runnable(){
+                  @Override public void run(){
+                      if(!playingNow||player==null)return;
+                      updatePlayerUi();
+                      playbackHandler.postDelayed(this,250);
+                  }
+              };
               private void play(int i){
-                  playing=i;playingNow=true;FrameLayout f=new FrameLayout(this);f.setBackgroundColor(Color.BLACK);
-                  player=new VideoView(this);f.addView(player,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-                  TextView notice=text("Pooyan TV  •  ویدیوی آزمایشی",16,WHITE,true);notice.setPadding(u(16),u(8),u(16),u(8));notice.setBackgroundColor(0x88000000);f.addView(notice,new FrameLayout.LayoutParams(-1,u(42),Gravity.TOP));
-                  LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER);controls.setBackgroundColor(0x88000000);f.addView(controls,new FrameLayout.LayoutParams(-1,u(64),Gravity.BOTTOM));
-                  for(String t:new String[]{"بازگشت","− ۵ ثانیه","پخش / مکث","+ ۵ ثانیه"}){TextView b=button(t,0xff24242b,()->{if(t.equals("بازگشت"))exitPlayer();else if(t.startsWith("−"))player.seekTo(Math.max(0,player.getCurrentPosition()-5000));else if(t.startsWith("+"))player.seekTo(Math.min(player.getDuration(),player.getCurrentPosition()+5000));else if(player.isPlaying())player.pause();else player.start();});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(u(180),u(46));p.setMargins(u(6),0,u(6),0);controls.addView(b,p);}
-                  setContentView(f);player.setVideoURI(Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.demo));
-                  player.setOnPreparedListener(mp->{if(progress.containsKey(i))player.seekTo(progress.get(i));player.start();});
-                  player.setOnCompletionListener(mp->{progress.remove(i);persist();player.seekTo(0);player.pause();});
-                  player.setOnErrorListener((mp,a,b)->{Toast.makeText(this,"خطای پخش نمونه",Toast.LENGTH_SHORT).show();return true;});
-                  controls.getChildAt(2).requestFocus();
+                  stopPlaybackEngine();
+                  playing=i;playingNow=true;userSeeking=false;
+                  final int generation=++playbackGeneration;
+                  playbackRoot=new FrameLayout(this);playbackRoot.setBackgroundColor(Color.BLACK);
+                  playbackRoot.setFocusable(true);playbackRoot.setFocusableInTouchMode(true);
+                  playbackRoot.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  androidx.media3.ui.PlayerView video=new androidx.media3.ui.PlayerView(this);
+                  video.setUseController(false);
+                  video.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+                  video.setFocusable(false);video.setFocusableInTouchMode(false);video.setKeepScreenOn(true);
+                  playbackRoot.addView(video,new FrameLayout.LayoutParams(-1,-1));
+
+                  playerState=text("در حال آماده‌سازی پخش…",20,WHITE,true);
+                  playerState.setGravity(Gravity.CENTER);
+                  playbackRoot.addView(playerState,new FrameLayout.LayoutParams(-1,u(58),Gravity.CENTER));
+
+                  playerOverlay=new LinearLayout(this);
+                  playerOverlay.setOrientation(LinearLayout.VERTICAL);
+                  playerOverlay.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  playerOverlay.setPadding(u(42),u(16),u(42),u(24));
+                  playerOverlay.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x00000000,0xd9000000,0xff08080b},0));
+                  playbackRoot.addView(playerOverlay,new FrameLayout.LayoutParams(-1,u(205),Gravity.BOTTOM));
+
+                  TextView tag=text("POOYAN TV   /   پخش آزمایشی",14,0xffff6273,true);
+                  playerOverlay.addView(tag,new LinearLayout.LayoutParams(-1,u(25)));
+                  playerTitle=text(NAMES[i],29,WHITE,true);playerTitle.setSingleLine(true);
+                  playerOverlay.addView(playerTitle,new LinearLayout.LayoutParams(-1,u(38)));
+                  playerSeek=new SeekBar(this);
+                  playerSeek.setMax(10000);playerSeek.setPadding(u(4),0,u(4),0);
+                  playerSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));
+                  playerSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(WHITE));
+                  playerSeek.setSecondaryProgressTintList(android.content.res.ColorStateList.valueOf(0xff777780));
+                  playerSeek.setContentDescription("نوار زمان فیلم");
+                  playerOverlay.addView(playerSeek,new LinearLayout.LayoutParams(-1,u(34)));
+                  playerTime=text("00:00  /  00:00",15,MUTED,true);playerTime.setTextDirection(View.TEXT_DIRECTION_LTR);playerTime.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+                  playerOverlay.addView(playerTime,new LinearLayout.LayoutParams(-1,u(25)));
+
+                  LinearLayout buttons=new LinearLayout(this);buttons.setOrientation(LinearLayout.HORIZONTAL);buttons.setGravity(Gravity.CENTER_VERTICAL|Gravity.RIGHT);
+                  playerOverlay.addView(buttons,new LinearLayout.LayoutParams(-1,u(53)));
+                  addPlayerButton(buttons,"بازگشت",116,()->exitPlayer());
+                  addPlayerButton(buttons,"صدا",100,()->chooseTrack(androidx.media3.common.C.TRACK_TYPE_AUDIO));
+                  addPlayerButton(buttons,"زیرنویس",112,()->chooseTrack(androidx.media3.common.C.TRACK_TYPE_TEXT));
+                  addPlayerButton(buttons,"+۱۰ ثانیه",126,()->seekBy(10000));
+                  playerToggle=addPlayerButton(buttons,"Ⅱ  مکث",146,()->togglePlayback());
+                  addPlayerButton(buttons,"−۱۰ ثانیه",126,()->seekBy(-10000));
+
+                  playerSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                      @Override public void onStartTrackingTouch(SeekBar s){userSeeking=true;playbackHandler.removeCallbacks(hideControls);}
+                      @Override public void onStopTrackingTouch(SeekBar s){userSeeking=false;applySeek(s.getProgress());showPlayerControls(false);}
+                      @Override public void onProgressChanged(SeekBar s,int value,boolean fromUser){if(fromUser){if(!userSeeking)applySeek(value);else if(player!=null&&player.getDuration()>0)playerTime.setText(clock(player.getDuration()*value/10000L)+"  /  "+clock(player.getDuration()));showPlayerControls(false);}}
+                  });
+                  setContentView(playbackRoot);
+                  player=new androidx.media3.exoplayer.ExoPlayer.Builder(this).build();
+                  player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true);
+                  video.setPlayer(player);
+                  androidx.media3.common.MediaItem.SubtitleConfiguration subtitle=
+                      new androidx.media3.common.MediaItem.SubtitleConfiguration.Builder(Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.demo_fa))
+                      .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_SUBRIP).setLanguage("fa").setLabel("فارسی • نمونه").build();
+                  androidx.media3.common.MediaItem media=new androidx.media3.common.MediaItem.Builder()
+                      .setUri(Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.demo))
+                      .setSubtitleConfigurations(java.util.Collections.singletonList(subtitle)).build();
+                  player.setMediaItem(media);
+                  player.addListener(new androidx.media3.common.Player.Listener(){
+                      @Override public void onPlaybackStateChanged(int state){
+                          if(generation!=playbackGeneration||player==null)return;
+                          if(state==androidx.media3.common.Player.STATE_BUFFERING){playerState.setText("در حال بارگذاری…");playerState.setVisibility(View.VISIBLE);}
+                          else if(state==androidx.media3.common.Player.STATE_ENDED){
+                              progress.remove(playing);persist();
+                              playerState.setText("پایان ویدیوی آزمایشی");playerState.setVisibility(View.VISIBLE);showPlayerControls(true);
+                          }else playerState.setVisibility(View.GONE);
+                          updatePlayerUi();
+                      }
+                      @Override public void onIsPlayingChanged(boolean active){
+                          if(generation!=playbackGeneration)return;
+                          updatePlayerUi();if(active)scheduleHide();else if(playingNow)showPlayerControls(false);
+                      }
+                      @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
+                          if(generation!=playbackGeneration)return;
+                          playerState.setText("خطا در پخش ویدیو");playerState.setVisibility(View.VISIBLE);showPlayerControls(true);
+                      }
+                  });
+                  if(progress.containsKey(i))player.seekTo(progress.get(i));
+                  player.prepare();player.setPlayWhenReady(true);
+                  showPlayerControls(true);
+                  playbackHandler.removeCallbacks(playbackTick);playbackHandler.post(playbackTick);
               }
-              private void exitPlayer(){if(player!=null){int pos=player.getCurrentPosition();if(pos>0&&pos<player.getDuration()-700)progress.put(playing,pos);persist();player.stopPlayback();}home();}
+              private TextView addPlayerButton(LinearLayout row,String title,int width,Runnable action){
+                  TextView t=button(title,0x55282830,()->{action.run();if(playingNow)showPlayerControls(false);});
+                  t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(17));
+                  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(u(width),u(47));p.setMargins(u(5),0,u(5),0);row.addView(t,p);
+                  return t;
+              }
+              private String clock(long millis){
+                  long secs=Math.max(0,millis/1000);
+                  return secs>=3600?String.format(java.util.Locale.US,"%d:%02d:%02d",secs/3600,(secs/60)%60,secs%60):String.format(java.util.Locale.US,"%02d:%02d",secs/60,secs%60);
+              }
+              private void updatePlayerUi(){
+                  if(player==null||playerSeek==null)return;
+                  long duration=player.getDuration(),position=Math.max(0,player.getCurrentPosition());
+                  if(duration>0&&!userSeeking){
+                      playerSeek.setProgress((int)Math.min(10000L,position*10000L/duration));
+                      playerSeek.setSecondaryProgress((int)Math.min(10000L,Math.max(0,player.getBufferedPosition())*10000L/duration));
+                      playerTime.setText(clock(position)+"  /  "+clock(duration)+"     •     −"+clock(Math.max(0,duration-position)));
+                  }
+                  playerToggle.setText(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED?"↻ پخش مجدد":player.isPlaying()?"Ⅱ  مکث":"▶  پخش");
+              }
+              private void applySeek(int fraction){if(player!=null&&player.getDuration()>0)player.seekTo(player.getDuration()*fraction/10000L);}
+              private void seekBy(long delta){
+                  if(player!=null&&player.getDuration()>0){player.seekTo(Math.max(0,Math.min(player.getDuration(),player.getCurrentPosition()+delta)));updatePlayerUi();}
+              }
+              private void togglePlayback(){
+                  if(player==null)return;
+                  if(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED){player.seekTo(0);player.play();}
+                  else if(player.isPlaying()||player.getPlayWhenReady())player.pause();else player.play();
+                  updatePlayerUi();
+              }
+              private void showPlayerControls(boolean focusPlay){
+                  if(!playingNow||playerOverlay==null)return;
+                  controlsVisible=true;playerOverlay.setVisibility(View.VISIBLE);
+                  if(focusPlay&&playerToggle!=null)playerToggle.requestFocus();
+                  scheduleHide();
+              }
+              private void scheduleHide(){
+                  playbackHandler.removeCallbacks(hideControls);
+                  if(player!=null&&player.isPlaying()&&!userSeeking)playbackHandler.postDelayed(hideControls,4000);
+              }
+              private void hidePlayerControls(){
+                  if(playerOverlay==null)return;
+                  controlsVisible=false;playerOverlay.setVisibility(View.GONE);
+                  if(playbackRoot!=null)playbackRoot.requestFocus();
+              }
+              private void chooseTrack(int type){
+                  if(player==null)return;
+                  playbackHandler.removeCallbacks(hideControls);
+                  ArrayList<String> labels=new ArrayList<>();
+                  ArrayList<androidx.media3.common.TrackSelectionOverride> overrides=new ArrayList<>();
+                  labels.add(type==androidx.media3.common.C.TRACK_TYPE_TEXT?"خاموش":"خودکار");overrides.add(null);
+                  int selected=0;
+                  for(androidx.media3.common.Tracks.Group group:player.getCurrentTracks().getGroups()){
+                      if(group.getType()!=type)continue;
+                      for(int n=0;n<group.length;n++){
+                          if(!group.isTrackSupported(n))continue;
+                          androidx.media3.common.Format format=group.getTrackFormat(n);
+                          String name=format.label!=null?format.label:format.language!=null?format.language:(type==androidx.media3.common.C.TRACK_TYPE_TEXT?"زیرنویس":"صدا")+" "+labels.size();
+                          labels.add(name);overrides.add(new androidx.media3.common.TrackSelectionOverride(group.getMediaTrackGroup(),n));
+                          if(group.isTrackSelected(n))selected=labels.size()-1;
+                      }
+                  }
+                  AlertDialog d=new AlertDialog.Builder(this).setTitle(type==androidx.media3.common.C.TRACK_TYPE_TEXT?"انتخاب زیرنویس":"انتخاب صدا")
+                      .setSingleChoiceItems(labels.toArray(new String[0]),selected,(dialog,index)->{
+                          if(player!=null){
+                              androidx.media3.common.TrackSelectionParameters.Builder params=player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(type);
+                              params.setTrackTypeDisabled(type,index==0&&type==androidx.media3.common.C.TRACK_TYPE_TEXT);
+                              if(index>0)params.setOverrideForType(overrides.get(index));
+                              player.setTrackSelectionParameters(params.build());
+                          }
+                          dialog.dismiss();
+                      }).setNegativeButton("بستن",null).create();
+                  d.setOnDismissListener(dialog->showPlayerControls(true));d.show();
+              }
+              @Override public boolean dispatchKeyEvent(KeyEvent e){
+                  if(!playingNow||player==null)return super.dispatchKeyEvent(e);
+                  int key=e.getKeyCode();
+                  if(e.getAction()==KeyEvent.ACTION_DOWN){
+                      if(key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_MEDIA_PLAY||key==KeyEvent.KEYCODE_MEDIA_PAUSE){
+                          if(key==KeyEvent.KEYCODE_MEDIA_PLAY)player.play();else if(key==KeyEvent.KEYCODE_MEDIA_PAUSE)player.pause();else togglePlayback();showPlayerControls(true);return true;
+                      }
+                      if(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD||key==KeyEvent.KEYCODE_MEDIA_REWIND){seekBy(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD?10000:-10000);showPlayerControls(true);return true;}
+                      if(!controlsVisible){
+                          if(key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT){seekBy(key==KeyEvent.KEYCODE_DPAD_RIGHT?10000:-10000);showPlayerControls(true);return true;}
+                          if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){showPlayerControls(true);return true;}
+                      }else if(key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN||key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER)scheduleHide();
+                  }
+                  return super.dispatchKeyEvent(e);
+              }
+              private void savePlayback(){
+                  if(player==null)return;
+                  long pos=player.getCurrentPosition(),duration=player.getDuration();
+                  if(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED||(duration>0&&pos>=duration-700))progress.remove(playing);
+                  else if(pos>0&&pos<=Integer.MAX_VALUE)progress.put(playing,(int)pos);
+                  persist();
+              }
+              private void stopPlaybackEngine(){
+                  ++playbackGeneration;
+                  playbackHandler.removeCallbacks(playbackTick);playbackHandler.removeCallbacks(hideControls);
+                  if(player!=null){savePlayback();player.release();player=null;}
+              }
+              private void exitPlayer(){stopPlaybackEngine();playingNow=false;home();}
               @Override public void onBackPressed(){if(loginVisible){super.onBackPressed();}else if(playingNow){exitPlayer();}else if(!page.equals("home")){page="home";render();nav.get("home").requestFocus();}else super.onBackPressed();}
-              @Override protected void onPause(){super.onPause();if(playingNow&&player!=null){int p=player.getCurrentPosition();if(p>0)progress.put(playing,p);persist();player.pause();}}
+              @Override protected void onPause(){super.onPause();if(playingNow&&player!=null){savePlayback();player.pause();}}
+              @Override protected void onDestroy(){stopPlaybackEngine();stopPairing();super.onDestroy();}
               private static final class Art extends View {
                   final int index; final Paint paint=new Paint(3);
                   final int[][] palette={{0xff273849,0xffc07958,0xff161e2a},{0xff203d47,0xff9fa9a2,0xff14292b},{0xff51342f,0xffdda366,0xff342528},{0xff1a4165,0xffa4c4d5,0xff263c55},{0xff72533c,0xffd5b67e,0xff493127},{0xff131e36,0xff566b9c,0xff101521},{0xff143d51,0xff74a6b0,0xff102733},{0xff4c3434,0xffde9d63,0xff2e2429},{0xff3f5947,0xffc5b07b,0xff2b3b37},{0xff263947,0xffacb9ca,0xff253444}};
@@ -450,27 +648,70 @@ jobs:
               im.save('res/drawable/'+name+'.png')
           PY
           FFMPEG=$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
-          "$FFMPEG" -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 12 -af volume=0.025 -c:v libx264 -preset fast -crf 26 -pix_fmt yuv420p -c:a aac -movflags +faststart res/raw/demo.mp4
+          "$FFMPEG" -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 45 -af volume=0.025 -c:v libx264 -preset fast -crf 26 -pix_fmt yuv420p -c:a aac -movflags +faststart res/raw/demo.mp4
+          cat > res/raw/demo_fa.srt <<'EOF'
+          1
+          00:00:02,000 --> 00:00:08,000
+          به پویان تی‌وی خوش آمدید.
+
+          2
+          00:00:12,000 --> 00:00:19,000
+          این زیرنویس فارسی برای تست پلیر است.
+
+          3
+          00:00:25,000 --> 00:00:34,000
+          با کنترل تلویزیون زیرنویس را روشن یا خاموش کنید.
+          EOF
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'PooyanTV2'
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.9.3' }
+          android {
+              namespace 'com.pooyan.tv.demo2'
+              compileSdk 36
+              defaultConfig {
+                  applicationId 'com.pooyan.tv.demo2'
+                  minSdk 23
+                  targetSdk 32
+                  versionCode 4
+                  versionName '2.0-demo4'
+              }
+              sourceSets {
+                  main {
+                      manifest.srcFile 'AndroidManifest.xml'
+                      java.srcDirs = ['src']
+                      res.srcDirs = ['res']
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.5.1'
+              implementation 'androidx.media3:media3-ui:1.5.1'
+              implementation 'com.google.zxing:core:3.5.3'
+          }
+          EOF
       - name: Compile and sign Android TV APK
         run: |
           set -eu
           sdk="$ANDROID_HOME/build-tools/35.0.0"
-          jar="$ANDROID_HOME/platforms/android-36/android.jar"
-          "$sdk/aapt2" compile --dir res -o compiled.zip
-          "$sdk/aapt2" link -I "$jar" --manifest AndroidManifest.xml --java gen -o unsigned.apk compiled.zip
-          curl --fail --location --retry 3 --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o zxing.jar
-          javac -encoding UTF-8 -source 8 -target 8 -classpath "$jar:zxing.jar" -d classes $(find src gen -name '*.java')
-          jar cf classes.jar -C classes .
-          "$sdk/d8" --min-api 23 --lib "$jar" --output dex classes.jar zxing.jar
-          zip -q -j unsigned.apk dex/classes.dex
-          "$sdk/zipalign" -f 4 unsigned.apk aligned.apk
-          keytool -genkeypair -keystore "$RUNNER_TEMP/demo.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Pooyan TV Offline Demo"
-          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/demo.jks" --ks-pass pass:android --key-pass pass:android --out dist/PooyanTV2-Offline-Demo3.apk aligned.apk
-          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo3.apk
-          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo3.apk
+          gradle --no-daemon assembleDebug
+          cp "$(find build/outputs/apk/debug -name '*.apk' -print -quit)" dist/PooyanTV2-Offline-Demo4.apk
+          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo4.apk
+          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo4.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PooyanTV2-Offline-Demo3
-          path: dist/PooyanTV2-Offline-Demo3.apk
+          name: PooyanTV2-Offline-Demo4
+          path: dist/PooyanTV2-Offline-Demo4.apk
           if-no-files-found: error
           retention-days: 7
