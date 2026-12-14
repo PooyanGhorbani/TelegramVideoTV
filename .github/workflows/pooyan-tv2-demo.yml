@@ -683,6 +683,7 @@ jobs:
                   versionCode 4
                   versionName '2.0-demo4'
               }
+              androidResources { noCompress += ['srt'] }
               sourceSets {
                   main {
                       manifest.srcFile 'AndroidManifest.xml'
