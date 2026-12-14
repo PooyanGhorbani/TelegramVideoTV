@@ -1,0 +1,109 @@
+name: Build Pooyan TV preview
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/pooyan-preview.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: aravindbuilds/TelegramVideoTV
+          ref: v1.4
+          persist-credentials: false
+      - name: Apply Pooyan TV changes
+        run: |
+          set -e
+          test "$(git rev-parse HEAD^{tree})" = cef5a6cc91670123c809df23f1fd02e0c16bcd03
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          base = 'app/src/main/'
+          kt = base + 'java/com/tgtv/videotv/'
+          def patch(path, sha, changes):
+              p = Path(path)
+              raw = p.read_bytes()
+              actual = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw).hexdigest()
+              assert actual == sha, (path, actual)
+              s = raw.decode('utf-8')
+              for old, new, n in changes:
+                  assert s.count(old) == n, (path, old, s.count(old))
+                  s = s.replace(old, new)
+              p.write_bytes(s.encode('utf-8'))
+          patch('app/build.gradle.kts', 'b4503cbbfcda6e45a49d6fcf4b5fd04d58393655', [
+              ('applicationId = "com.tgtv.videotv"', 'applicationId = "com.pooyan.tv"', 1),
+              ('versionName = "1.4"', 'versionName = "1.0.0-preview1"', 1),
+              ('versionCode = 11', 'versionCode = 1', 1),
+              ('rootProject.projectDir.parentFile?.resolve("tgtv-secrets.properties"),', '// No implicit credentials from another app.', 1),
+          ])
+          patch(base+'AndroidManifest.xml', '142bb3b49a49a1adf78e3da79c386ab787d579ff', [
+              ('    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n', '', 1),
+              ('android:name=".IconCrt"', 'android:name="com.tgtv.videotv.IconCrt"', 1),
+              ('android:name=".IconNoir"', 'android:name="com.tgtv.videotv.IconNoir"', 1),
+              ('android:name=".IconCyberpunk"', 'android:name="com.tgtv.videotv.IconCyberpunk"', 1),
+          ])
+          patch(base+'res/values/strings.xml', '255d3fceacfa38f5015ca130b09ececa778f0d25', [
+              ('<string name="app_name">TGTV</string>', '<string name="app_name">Pooyan TV</string>', 1),
+          ])
+          patch(kt+'ui/MainBrowseFragment.kt', 'f85edbb4e602f4d1950af5c55ed85d83cf431633', [
+              ('title = "TGTV"', 'title = "POOYAN TV"', 1),
+              ('view.findViewsWithText(found, "TGTV", View.FIND_VIEWS_WITH_TEXT)', 'view.findViewsWithText(found, "POOYAN TV", View.FIND_VIEWS_WITH_TEXT)', 1),
+              ('ComponentName(pkg, pkg + alias)', 'ComponentName(pkg, "com.tgtv.videotv" + alias)', 1),
+              ('                updateAction,\n                betaAction,\n', '', 1),
+              ('        observeUpdates()\n', '', 1),
+              ('        if (!autoUpdateChecked) {\n            autoUpdateChecked = true\n            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {\n                delay(4_000)\n                context?.let { UpdateManager.check(it) }\n            }\n        }\n', '', 1),
+              ('        UpdateManager.resumeInstall(requireContext())\n', '', 1),
+              ('            ACTION_CHECK_UPDATES -> onUpdateCardTap(activity)\n            ACTION_BETA_UPDATES -> showBetaUpdatesDialog(activity)\n', '', 1),
+              ('"Search videos", "All chats, channels and groups"', '"جست‌وجوی ویدئو", "در گفتگوها، کانال‌ها و گروه‌ها"', 1),
+              ('"Refresh", "Reload chats and videos"', '"به‌روزرسانی", "بارگذاری دوباره ویدئوها"', 1),
+              ('"Sort & view", "Newest • Cards"', '"مرتب‌سازی و نمایش", "جدیدترین • کارت‌ها"', 1),
+              ('"Add chats", "Pin chats or groups to the library"', '"افزودن کانال‌ها", "انتخاب گفتگوهای کتابخانه"', 1),
+              ('"Sync across devices", "On — continue on any device"', '"همگام‌سازی", "ادامه تماشا در دستگاه‌های دیگر"', 1),
+              ('"Subtitles", "On/off, languages and size"', '"زیرنویس", "زبان، اندازه و فعال‌سازی"', 1),
+              ('"TMDB metadata", "Real titles, years and ratings on the cards"', '"اطلاعات فیلم", "عنوان، سال و امتیاز از TMDB"', 1),
+              ('"App icon", "CRT"', '"آیکون برنامه", "CRT"', 1),
+              ('"Pair via phone", "Scan a QR with Telegram"', '"اتصال با گوشی", "اسکن QR با تلگرام"', 1),
+              ('"Sign out", "Forget this session and start over"', '"خروج از حساب", "پایان نشست فعلی"', 1),
+              ('.setTitle("Sort & view")', '.setTitle("مرتب‌سازی و نمایش")', 1),
+              ('.setTitle("Library chats")', '.setTitle("کانال‌های کتابخانه")', 1),
+              ('.setTitle("Search all of Telegram")', '.setTitle("جست‌وجو در تلگرام")', 1),
+              ('HeaderItem("Settings")', 'HeaderItem("تنظیمات")', 1),
+              ('"My List"', '"فهرست من"', 3),
+              ('row.headerItem.name == "Continue Watching"', 'row.headerItem.name == "ادامه تماشا"', 1),
+              ('VideoRow(-3L, "Continue Watching",', 'VideoRow(-3L, "ادامه تماشا",', 1),
+          ])
+          patch(kt+'setup/PhoneSetupActivity.kt', '611d3433ee5c4a06903a4ff3cf9aed911de03092', [
+              ('val token = ByteArray(5).also', 'val token = ByteArray(16).also', 1),
+          ])
+          Path(base+'assets/UPSTREAM_LICENSE.txt').write_bytes(Path('LICENSE').read_bytes())
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Build signed debug APK
+        run: gradle --no-daemon :app:assembleV7aDebug
+      - name: Verify APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/v7a/debug/app-v7a-debug.apk dist/PooyanTV-v1.0-preview1.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/PooyanTV-v1.0-preview1.apk
+          cp LICENSE dist/LICENSE.txt
+          sha256sum dist/PooyanTV-v1.0-preview1.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PooyanTV-v1.0-preview1
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
