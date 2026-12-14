@@ -223,7 +223,7 @@ jobs:
               }
           }
           EOF
-          python3 -m pip install --quiet Pillow
+          python3 -m pip install --quiet Pillow imageio-ffmpeg
           python3 - <<'PY'
           from PIL import Image, ImageDraw, ImageFont
           for name,w,h in [('icon',144,144),('banner',320,180)]:
@@ -236,8 +236,8 @@ jobs:
               d.text((x,int(h*.77)),'Pooyan TV 2',font=f,anchor='mm',fill='white')
               im.save('res/drawable/'+name+'.png')
           PY
-          command -v ffmpeg
-          ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 12 -af volume=0.025 -c:v libx264 -preset fast -crf 26 -pix_fmt yuv420p -c:a aac -movflags +faststart res/raw/demo.mp4
+          FFMPEG=$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+          "$FFMPEG" -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 12 -af volume=0.025 -c:v libx264 -preset fast -crf 26 -pix_fmt yuv420p -c:a aac -movflags +faststart res/raw/demo.mp4
       - name: Compile and sign Android TV APK
         run: |
           set -eu
