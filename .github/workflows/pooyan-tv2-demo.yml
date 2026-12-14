@@ -23,8 +23,9 @@ jobs:
           set -eu
           mkdir -p src/com/pooyan/tv/demo2 res/raw res/drawable gen classes dex dist
           cat > AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pooyan.tv.demo2" android:versionCode="2" android:versionName="2.0-demo2">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pooyan.tv.demo2" android:versionCode="3" android:versionName="2.0-demo3">
            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="32"/>
+           <uses-permission android:name="android.permission.INTERNET"/>
            <uses-feature android:name="android.software.leanback" android:required="false"/>
            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
            <application android:label="Pooyan TV 2 Demo" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon" android:banner="@drawable/banner" android:allowBackup="false" android:supportsRtl="true">
@@ -103,6 +104,139 @@ jobs:
               }
               // Offline demonstration only. No real credentials or passwords are stored.
               private boolean loginVisible=false;
+              private ImageView qrImage;
+              private TextView qrStatus;
+              private volatile java.net.ServerSocket pairServer;
+              private int pairGeneration=0;
+              private final android.os.Handler pairHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+              private void completeDemoLogin(){
+                  if(!loginVisible)return;
+                  stopPairing();
+                  android.content.SharedPreferences prefs=getPreferences(0);
+                  android.content.SharedPreferences.Editor ed=prefs.edit().putBoolean("demo_signed_in",true);
+                  if(!prefs.contains("demo_started"))ed.putLong("demo_started",System.currentTimeMillis());
+                  ed.apply();page="home";home();
+              }
+              private void stopPairing(){
+                  pairGeneration++;
+                  java.net.ServerSocket old=pairServer;pairServer=null;
+                  if(old!=null)try{old.close();}catch(Exception ignored){}
+              }
+              private java.net.InetAddress localAddress() throws Exception{
+                  java.util.Enumeration<java.net.NetworkInterface> all=java.net.NetworkInterface.getNetworkInterfaces();
+                  java.net.InetAddress fallback=null;
+                  while(all.hasMoreElements()){
+                      java.net.NetworkInterface iface=all.nextElement();
+                      if(!iface.isUp()||iface.isLoopback())continue;
+                      String name=iface.getName();
+                      if(name.startsWith("tun")||name.startsWith("tap")||name.startsWith("ppp")||name.startsWith("rmnet"))continue;
+                      java.util.Enumeration<java.net.InetAddress> addresses=iface.getInetAddresses();
+                      while(addresses.hasMoreElements()){
+                          java.net.InetAddress addr=addresses.nextElement();
+                          if(!(addr instanceof java.net.Inet4Address)||!addr.isSiteLocalAddress())continue;
+                          if(name.startsWith("wlan")||name.startsWith("eth"))return addr;
+                          fallback=addr;
+                      }
+                  }
+                  return fallback;
+              }
+              private void startPairing(){
+                  stopPairing();if(!loginVisible)return;
+                  final int generation=pairGeneration;
+                  qrImage.setImageDrawable(null);qrStatus.setText("در حال آماده‌سازی کد...");
+                  new Thread(()->{
+                      java.net.ServerSocket server=null;
+                      try{
+                          java.net.InetAddress ip=localAddress();
+                          if(ip==null)throw new java.io.IOException("No LAN");
+                          server=new java.net.ServerSocket();
+                          server.bind(new java.net.InetSocketAddress(ip,0),4);
+                          server.setSoTimeout(1000);
+                          final java.net.ServerSocket active=server;
+                          byte[] secret=new byte[18];new java.security.SecureRandom().nextBytes(secret);
+                          final String token=android.util.Base64.encodeToString(secret,android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP|android.util.Base64.NO_PADDING);
+                          final String route="/pair/"+token;
+                          String url="http://"+ip.getHostAddress()+":"+server.getLocalPort()+route;
+                          com.google.zxing.common.BitMatrix bits=new com.google.zxing.qrcode.QRCodeWriter().encode(url,com.google.zxing.BarcodeFormat.QR_CODE,320,320);
+                          int[] pixels=new int[320*320];
+                          for(int y=0;y<320;y++)for(int x=0;x<320;x++)pixels[y*320+x]=bits.get(x,y)?Color.BLACK:Color.WHITE;
+                          final Bitmap bitmap=Bitmap.createBitmap(pixels,320,320,Bitmap.Config.ARGB_8888);
+                          final java.util.concurrent.CountDownLatch ready=new java.util.concurrent.CountDownLatch(1);
+                          runOnUiThread(()->{
+                              if(loginVisible&&generation==pairGeneration){
+                                  pairServer=active;qrImage.setImageBitmap(bitmap);
+                                  qrStatus.setText("گوشی و تلویزیون در یک شبکه باشند.\nبا دوربین گوشی اسکن کنید.\nاعتبار کد: ۵ دقیقه");
+                              }else try{active.close();}catch(Exception ignored){}
+                              ready.countDown();
+                          });
+                          if(!ready.await(5,java.util.concurrent.TimeUnit.SECONDS))return;
+                          long end=android.os.SystemClock.elapsedRealtime()+300000L;
+                          int failures=0;
+                          while(!server.isClosed()&&android.os.SystemClock.elapsedRealtime()<end&&failures<10){
+                              try(java.net.Socket client=server.accept()){
+                                  client.setSoTimeout(3000);
+                                  client.setTcpNoDelay(true);
+                                  int result=handlePair(client,route);
+                                  if(result==1){
+                                      runOnUiThread(()->{if(loginVisible&&generation==pairGeneration)completeDemoLogin();});
+                                      return;
+                                  }
+                                  if(result<0)failures++;
+                              }catch(java.net.SocketTimeoutException ignored){}catch(java.io.IOException ignored){}
+                          }
+                          runOnUiThread(()->{if(loginVisible&&generation==pairGeneration){qrImage.setImageDrawable(null);qrStatus.setText("اعتبار کد تمام شد؛ کد جدید بگیرید.");}});
+                      }catch(Exception e){
+                          runOnUiThread(()->{if(loginVisible&&generation==pairGeneration){qrImage.setImageDrawable(null);qrStatus.setText("شبکه محلی در دسترس نیست؛ ورود دستی یا کد جدید.");}});
+                      }finally{if(server!=null)try{server.close();}catch(Exception ignored){}}
+                  },"DemoPair").start();
+              }
+              private static String readHttpLine(java.io.InputStream in)throws java.io.IOException{
+                  java.io.ByteArrayOutputStream buf=new java.io.ByteArrayOutputStream();
+                  for(int i=0;i<2048;i++){
+                      int b=in.read();if(b==-1)throw new java.io.EOFException();
+                      if(b==10)return new String(buf.toByteArray(),java.nio.charset.StandardCharsets.US_ASCII);
+                      if(b!=13)buf.write(b);
+                  }
+                  throw new java.io.IOException("Line too long");
+              }
+              private static void reply(java.net.Socket client,int status,String html)throws java.io.IOException{
+                  byte[] body=html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                  String reason=status==200?"OK":status==404?"Not Found":"Bad Request";
+                  String headers="HTTP/1.1 "+status+" "+reason+"\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+body.length+"\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
+                  java.io.OutputStream out=client.getOutputStream();out.write(headers.getBytes(java.nio.charset.StandardCharsets.US_ASCII));out.write(body);out.flush();
+              }
+              private static String pairPage(String route,String message,boolean done){
+                  String prefix="<!doctype html><html lang='fa' dir='rtl'><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>Pooyan TV Demo</title><style>body{background:#101116;color:#fff;font:17px sans-serif;margin:0;padding:24px}main{max-width:390px;margin:6vh auto;background:#1e2028;border-radius:20px;padding:24px}h1{color:#fa485d}input,button{box-sizing:border-box;width:100%;padding:14px;margin:8px 0;border-radius:9px;font:18px sans-serif}input{background:#101116;color:white;border:1px solid #555;direction:ltr}button{background:#e51b32;color:#fff;border:0}small{color:#ccc}</style><main><h1>Pooyan TV</h1>";
+                  if(done)return prefix+"<h2>ورود موفق بود</h2><p>تلویزیون وارد برنامه شد.</p></main></html>";
+                  return prefix+"<h2>ورود آزمایشی با گوشی</h2><p>فقط حساب نمونه: demo / 123456</p><small>این اتصال محلی آزمایشی است. رمز واقعی وارد نکنید.</small><p>"+message+"</p><form method='post' action='"+route+"'><label>نام کاربری<input name='user' required maxlength='40' autocomplete='off' autocapitalize='none'></label><label>رمز عبور نمونه<input name='pass' type='password' required maxlength='40' autocomplete='off'></label><button>ورود به تلویزیون</button></form></main></html>";
+              }
+              private static int handlePair(java.net.Socket client,String route)throws java.io.IOException{
+                  java.io.InputStream in=new java.io.BufferedInputStream(client.getInputStream());
+                  String[] req=readHttpLine(in).split(" ");
+                  int length=0;boolean form=false;boolean transfer=false;
+                  for(int i=0;i<40;i++){
+                      String line=readHttpLine(in);if(line.isEmpty())break;if(i==39)throw new java.io.IOException("Headers too large");
+                      int colon=line.indexOf(':');if(colon<0)continue;
+                      String key=line.substring(0,colon).trim().toLowerCase(java.util.Locale.ROOT),value=line.substring(colon+1).trim();
+                      if(key.equals("content-length"))try{length=Integer.parseInt(value);}catch(NumberFormatException e){return 0;}
+                      if(key.equals("content-type"))form=value.startsWith("application/x-www-form-urlencoded");
+                      if(key.equals("transfer-encoding"))transfer=true;
+                  }
+                  if(req.length!=3||!req[1].equals(route)){reply(client,404,"Not found");return 0;}
+                  if(req[0].equals("GET")){reply(client,200,pairPage(route,"",false));return 0;}
+                  if(!req[0].equals("POST")||!form||transfer||length<1||length>512){reply(client,400,"Bad request");return -1;}
+                  byte[] bytes=new byte[length];int offset=0;
+                  while(offset<length){int n=in.read(bytes,offset,length-offset);if(n<0)throw new java.io.EOFException();offset+=n;}
+                  java.util.Map<String,String> values=new java.util.HashMap<>();
+                  try{for(String part:new String(bytes,java.nio.charset.StandardCharsets.UTF_8).split("&")){
+                      String[] kv=part.split("=",2);if(kv.length==2)values.put(kv[0],java.net.URLDecoder.decode(kv[1],"UTF-8"));
+                  }}catch(IllegalArgumentException e){reply(client,400,"Bad request");return -1;}
+                  boolean ok="demo".equals(values.get("user"))&&"123456".equals(values.get("pass"));
+                  reply(client,200,pairPage(route,ok?"":"اطلاعات نمونه اشتباه است.",ok));return ok?1:-1;
+              }
+              @Override protected void onStop(){super.onStop();stopPairing();}
+              @Override protected void onRestart(){super.onRestart();if(loginVisible)startPairing();}
+
               private void login(){
                   loginVisible=true;
                   playingNow=false;
@@ -113,8 +247,21 @@ jobs:
                   panel.setOrientation(LinearLayout.VERTICAL);
                   panel.setPadding(u(38),u(28),u(38),u(28));
                   panel.setBackground(shape(0xff171820,18,0xff38323c));
-                  FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(u(540),-2,Gravity.CENTER);
-                  screen.addView(panel,pp);
+                  LinearLayout columns=new LinearLayout(this);
+                  columns.setOrientation(LinearLayout.HORIZONTAL);columns.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  columns.setGravity(Gravity.CENTER_VERTICAL);
+                  screen.addView(columns,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+                  columns.addView(panel,new LinearLayout.LayoutParams(u(540),-2));
+                  LinearLayout qrPanel=new LinearLayout(this);
+                  qrPanel.setOrientation(LinearLayout.VERTICAL);qrPanel.setGravity(Gravity.CENTER);
+                  qrPanel.setPadding(u(20),u(22),u(20),u(22));qrPanel.setBackground(shape(0xff171820,18,0xff38323c));
+                  LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(u(330),-2);qp.setMarginStart(u(20));columns.addView(qrPanel,qp);
+                  TextView qrTitle=text("ورود با گوشی",24,WHITE,true);qrTitle.setGravity(Gravity.CENTER);qrPanel.addView(qrTitle,new LinearLayout.LayoutParams(-1,u(42)));
+                  qrImage=new ImageView(this);qrImage.setScaleType(ImageView.ScaleType.FIT_CENTER);qrImage.setContentDescription("کد QR ورود آزمایشی");
+                  qrPanel.addView(qrImage,new LinearLayout.LayoutParams(u(230),u(230)));
+                  qrStatus=text("در حال آماده‌سازی کد...",15,MUTED,false);qrStatus.setGravity(Gravity.CENTER);qrPanel.addView(qrStatus,new LinearLayout.LayoutParams(-1,u(86)));
+                  TextView refresh=button("کد جدید",0xff29272e,()->startPairing());
+                  qrPanel.addView(refresh,new LinearLayout.LayoutParams(-1,u(46)));
                   TextView logo=text("Pooyan TV  2.0",33,WHITE,true);
                   logo.setGravity(Gravity.CENTER);
                   panel.addView(logo,new LinearLayout.LayoutParams(-1,u(52)));
@@ -147,17 +294,13 @@ jobs:
                       android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
                       if(imm!=null)imm.hideSoftInputFromWindow(pass.getWindowToken(),0);
                       pass.setText("");
-                      android.content.SharedPreferences prefs=getPreferences(0);
-                      android.content.SharedPreferences.Editor ed=prefs.edit().putBoolean("demo_signed_in",true);
-                      if(!prefs.contains("demo_started"))ed.putLong("demo_started",System.currentTimeMillis());
-                      ed.apply();
-                      page="home";home();
+                      completeDemoLogin();
                   };
                   TextView enter=button("ورود",RED,submit);
                   panel.addView(enter,new LinearLayout.LayoutParams(-1,u(54)));
                   pass.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
                   pass.setOnEditorActionListener((v,a,event)->{if(a==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit.run();return true;}return false;});
-                  setContentView(screen);user.requestFocus();
+                  setContentView(screen);user.requestFocus();startPairing();
               }
               private void account(){
                   long start=getPreferences(0).getLong("demo_started",System.currentTimeMillis());
@@ -171,7 +314,7 @@ jobs:
                       }).show();
               }
               private void home(){
-                  loginVisible=false;
+                  loginVisible=false;stopPairing();
                   playingNow=false;player=null;nav.clear();
                   root=new FrameLayout(this);root.setBackgroundColor(BG);
                   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);root.addView(row,new FrameLayout.LayoutParams(-1,-1));
@@ -315,18 +458,19 @@ jobs:
           jar="$ANDROID_HOME/platforms/android-36/android.jar"
           "$sdk/aapt2" compile --dir res -o compiled.zip
           "$sdk/aapt2" link -I "$jar" --manifest AndroidManifest.xml --java gen -o unsigned.apk compiled.zip
-          javac -encoding UTF-8 -source 8 -target 8 -classpath "$jar" -d classes $(find src gen -name '*.java')
+          curl --fail --location --retry 3 --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o zxing.jar
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$jar:zxing.jar" -d classes $(find src gen -name '*.java')
           jar cf classes.jar -C classes .
-          "$sdk/d8" --min-api 23 --lib "$jar" --output dex classes.jar
+          "$sdk/d8" --min-api 23 --lib "$jar" --output dex classes.jar zxing.jar
           zip -q -j unsigned.apk dex/classes.dex
           "$sdk/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore "$RUNNER_TEMP/demo.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Pooyan TV Offline Demo"
-          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/demo.jks" --ks-pass pass:android --key-pass pass:android --out dist/PooyanTV2-Offline-Demo2.apk aligned.apk
-          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo2.apk
-          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo2.apk
+          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/demo.jks" --ks-pass pass:android --key-pass pass:android --out dist/PooyanTV2-Offline-Demo3.apk aligned.apk
+          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo3.apk
+          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo3.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PooyanTV2-Offline-Demo2
-          path: dist/PooyanTV2-Offline-Demo2.apk
+          name: PooyanTV2-Offline-Demo3
+          path: dist/PooyanTV2-Offline-Demo3.apk
           if-no-files-found: error
           retention-days: 7
