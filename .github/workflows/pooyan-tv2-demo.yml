@@ -1,0 +1,262 @@
+name: Pooyan TV 2 offline demo
+on:
+  push:
+    paths:
+      - '.github/workflows/pooyan-tv2-demo.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Create offline application
+        run: |
+          set -eu
+          mkdir -p src/com/pooyan/tv/demo2 res/raw res/drawable gen classes dex dist
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pooyan.tv.demo2" android:versionCode="1" android:versionName="2.0-demo1">
+           <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="32"/>
+           <uses-feature android:name="android.software.leanback" android:required="false"/>
+           <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+           <application android:label="Pooyan TV 2 Demo" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon" android:banner="@drawable/banner" android:allowBackup="false" android:supportsRtl="true">
+            <activity android:name=".MainActivity" android:screenOrientation="landscape" android:exported="true">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+           </application>
+          </manifest>
+          EOF
+          cat > src/com/pooyan/tv/demo2/MainActivity.java <<'EOF'
+          package com.pooyan.tv.demo2;
+          
+          import android.app.*;
+          import android.os.Bundle;
+          import android.content.*;
+          import android.content.res.Configuration;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.net.Uri;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+          
+          public final class MainActivity extends Activity {
+              private static final int BG=0xff0a0a0e, RED=0xffe51b32, WHITE=0xfff8f6f4, MUTED=0xffb5b4be;
+              private static final String[] NAMES={"سایه‌های تهران","جاده شمال","پاییز آخر","قله رؤیا","خانه مادربزرگ","نیمه شب","آبی دور","تاکسی عشق","روزهای کاغذی","زمستان کوهستان"};
+              private static final String[] DESCS={"یک داستان خیالی در شهری که رازهایش در سایه شب پنهان مانده‌اند.","سفری خیالی میان کوهستان و جاده‌ای دور از شهر.","یک روایت خیالی از خاطرات یک پاییز.","ماجراجویی خیالی در میان قله‌های برفی.","قصه‌ای خیالی از خانواده و روزهای گذشته.","یک داستان خیالی در دل شب.","روایتی خیالی در ساحل دریا.","یک کمدی خیالی در خیابان‌های شهر.","خاطرات خیالی کودکی.","یک سفر خیالی در زمستان."};
+              private final Set<Integer> saved=new LinkedHashSet<>();
+              private final Map<Integer,Integer> progress=new HashMap<>();
+              private float scale=1;
+              private FrameLayout root,hero;
+              private LinearLayout rail,body;
+              private ScrollView scroll;
+              private final Map<String,TextView> nav=new LinkedHashMap<>();
+              private String page="home", query="";
+              private int featured=0;
+              private TextView firstContent;
+              private VideoView player;
+              private int playing=-1;
+              private boolean playingNow=false;
+              private int u(float n){return Math.max(1,Math.round(n*scale));}
+              @Override public void onCreate(Bundle b){
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  getWindow().getDecorView().setSystemUiVisibility(5894|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                  scale=Math.min(getResources().getDisplayMetrics().widthPixels/1280f,getResources().getDisplayMetrics().heightPixels/720f);
+                  for(String s:getPreferences(0).getStringSet("saved",new HashSet<String>()))try{saved.add(Integer.parseInt(s));}catch(Exception ignored){}
+                  for(int i=0;i<NAMES.length;i++){int p=getPreferences(0).getInt("p"+i,0);if(p>0)progress.put(i,p);}
+                  home();
+              }
+              private void persist(){
+                  Set<String> s=new HashSet<>(); for(int i:saved)s.add(""+i);
+                  android.content.SharedPreferences.Editor e=getPreferences(0).edit().putStringSet("saved",s);
+                  for(int i=0;i<NAMES.length;i++)e.putInt("p"+i,progress.containsKey(i)?progress.get(i):0);
+                  e.apply();
+              }
+              private GradientDrawable shape(int color,int radius,int border){
+                  GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(u(radius));if(border!=0)d.setStroke(u(2),border);return d;
+              }
+              private GradientDrawable gradient(GradientDrawable.Orientation o,int[] c,int radius){
+                  GradientDrawable d=new GradientDrawable(o,c);d.setCornerRadius(u(radius));return d;
+              }
+              private TextView text(String t,float size,int color,boolean bold){
+                  TextView v=new TextView(this);v.setText(t);v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(size));v.setTextColor(color);v.setIncludeFontPadding(false);v.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;
+              }
+              private FrameLayout.LayoutParams fp(int w,int h,int g,int x,int y){
+                  FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(w<0?w:u(w),h<0?h:u(h),g);p.leftMargin=u(x);p.topMargin=u(y);return p;
+              }
+              private void focus(View v,int base,int r){
+                  v.setFocusable(true);v.setClickable(true);v.setBackground(shape(base,r,0));
+                  v.setOnFocusChangeListener((w,f)->{w.setBackground(shape(f?RED:base,r,f?0xffffa3a9:0));w.animate().scaleX(f?1.035f:1f).scaleY(f?1.035f:1f).setDuration(125).start();});
+              }
+              private TextView button(String title,int color,Runnable click){
+                  TextView v=text(title,19,WHITE,true);v.setGravity(Gravity.CENTER);focus(v,color,8);v.setOnClickListener(w->click.run());return v;
+              }
+              private void home(){
+                  playingNow=false;player=null;nav.clear();
+                  root=new FrameLayout(this);root.setBackgroundColor(BG);
+                  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);root.addView(row,new FrameLayout.LayoutParams(-1,-1));
+                  rail=new LinearLayout(this);rail.setOrientation(LinearLayout.VERTICAL);rail.setPadding(u(12),u(22),u(12),u(16));rail.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff1a1318,0xff121014,0xff3d101b},0));
+                  row.addView(rail,new LinearLayout.LayoutParams(u(160),-1));
+                  TextView brand=text("▶",46,RED,true);brand.setGravity(Gravity.CENTER);rail.addView(brand,new LinearLayout.LayoutParams(-1,u(53)));
+                  TextView logo=text("Pooyan TV",23,WHITE,true);logo.setGravity(Gravity.CENTER);rail.addView(logo,new LinearLayout.LayoutParams(-1,u(42)));
+                  View gap=new View(this);rail.addView(gap,new LinearLayout.LayoutParams(-1,u(30)));
+                  nav("home","⌂   خانه");nav("search","⌕   جستجو");nav("movies","▤   فیلم‌ها");nav("series","▣   سریال‌ها");nav("saved","♡   فهرست من");nav("settings","⚙   تنظیمات");
+                  rail.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));
+                  TextView demo=text("DEMO  •  OFFLINE",11,MUTED,true);demo.setGravity(Gravity.CENTER);rail.addView(demo,new LinearLayout.LayoutParams(-1,u(24)));
+                  scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);scroll.setClipToPadding(false);scroll.setFocusable(false);
+                  row.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
+                  body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(u(20),u(12),u(20),u(24));body.setClipChildren(false);body.setClipToPadding(false);scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
+                  setContentView(root);render();nav.get(page.equals("searchResults")?"search":page).requestFocus();
+              }
+              private void nav(String key,String label){
+                  TextView v=text(label,18,WHITE,true);v.setPadding(u(8),0,u(12),0);v.setFocusable(true);v.setClickable(true);
+                  v.setOnFocusChangeListener((w,f)->paintNav());
+                  v.setOnClickListener(w->{if(key.equals("search"))search();else if(key.equals("settings"))settings();else {page=key;render();}});
+                  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,u(46));p.bottomMargin=u(8);rail.addView(v,p);nav.put(key,v);
+              }
+              private void paintNav(){for(Map.Entry<String,TextView> e:nav.entrySet()){boolean f=e.getValue().hasFocus(), selected=e.getKey().equals(page);e.getValue().setBackground(shape(f?RED:selected?0xff691321:0x00000000,9,f?0xffff6270:0));}}
+              private void render(){
+                  body.removeAllViews();firstContent=null;paintNav();
+                  if(page.equals("home")){
+                      addHero(featured);
+                      shelf("جدیدترین فیلم‌ها",new int[]{1,2,3,4,8});
+                      shelf("سریال‌های ایرانی • نمونه",new int[]{0,5,6,9,7});
+                      if(!progress.isEmpty())shelf("ادامه تماشا",toArray(progress.keySet()));
+                      if(!saved.isEmpty())shelf("فهرست من",toArray(saved));
+                  }else if(page.equals("movies")){shelf("فیلم‌ها • نمونه",new int[]{1,2,3,4,7,8});}
+                  else if(page.equals("series")){shelf("سریال‌ها • نمونه",new int[]{0,5,6,9});}
+                  else if(page.equals("saved")){shelf("فهرست من",toArray(saved));}
+                  else if(page.equals("searchResults")){
+                      ArrayList<Integer> a=new ArrayList<>();for(int i=0;i<NAMES.length;i++)if(NAMES[i].contains(query))a.add(i);shelf("نتایج جستجو",toArray(a));
+                  }
+                  scroll.post(()->scroll.scrollTo(0,0));
+              }
+              private int[] toArray(Collection<Integer> x){int[] a=new int[x.size()];int j=0;for(int i:x)a[j++]=i;return a;}
+              private void addHero(int i){
+                  hero=new FrameLayout(this);hero.setBackground(shape(0xff1c2028,12,0));hero.setClipToOutline(true);
+                  body.addView(hero,new LinearLayout.LayoutParams(-1,u(260)));
+                  hero.addView(new Art(this,i),new FrameLayout.LayoutParams(-1,-1));
+                  View shade=new View(this);shade.setBackground(gradient(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0x000a0a0e,0x440a0a0e,0xe90a0a0e,0xff0a0a0e},0));hero.addView(shade,new FrameLayout.LayoutParams(-1,-1));
+                  LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);info.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);info.setPadding(u(20),u(12),u(20),u(12));
+                  FrameLayout.LayoutParams ip=new FrameLayout.LayoutParams(u(520),-1,Gravity.RIGHT);hero.addView(info,ip);
+                  TextView tag=text("فیلم منتخب  •  محتوای آزمایشی",15,0xffff6b76,true);info.addView(tag,new LinearLayout.LayoutParams(-1,u(28)));
+                  TextView title=text(NAMES[i],45,WHITE,true);title.setMaxLines(1);info.addView(title,new LinearLayout.LayoutParams(-1,u(60)));
+                  info.addView(text("HD  •  دمو آفلاین  •  داستان خیالی",17,MUTED,true),new LinearLayout.LayoutParams(-1,u(30)));
+                  TextView desc=text(DESCS[i],17,WHITE,false);desc.setMaxLines(2);info.addView(desc,new LinearLayout.LayoutParams(-1,u(48)));
+                  LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.RIGHT);actions.setOrientation(LinearLayout.HORIZONTAL);info.addView(actions,new LinearLayout.LayoutParams(-1,u(54)));
+                  TextView fav=button(saved.contains(i)?"✓ در فهرست":"＋ فهرست من",0xff29272e,()->{toggle(i);render();});actions.addView(fav,new LinearLayout.LayoutParams(u(162),u(48)));
+                  TextView play=button("▶  تماشا",RED,()->play(i));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(u(170),u(48));p.leftMargin=u(12);actions.addView(play,p);firstContent=play;
+              }
+              private void shelf(String title,int[] ids){
+                  TextView h=text(title+"  ▌",24,WHITE,true);LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,u(36));hp.topMargin=u(10);body.addView(h,hp);
+                  if(ids.length==0){body.addView(text("موردی برای نمایش نیست",20,MUTED,false),new LinearLayout.LayoutParams(-1,u(80)));return;}
+                  HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setClipToPadding(false);hs.setFocusable(false);
+                  LinearLayout cards=new LinearLayout(this);cards.setOrientation(LinearLayout.HORIZONTAL);cards.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);cards.setPadding(u(4),u(5),u(4),u(5));cards.setClipChildren(false);hs.addView(cards,new FrameLayout.LayoutParams(-2,-2));
+                  body.addView(hs,new LinearLayout.LayoutParams(-1,u(116)));
+                  for(int i:ids){
+                      FrameLayout card=new FrameLayout(this);card.setBackground(shape(0xff22242b,10,0));card.setClipToOutline(true);card.setFocusable(true);card.setClickable(true);card.setContentDescription(NAMES[i]+"، نمونه");
+                      LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(u(202),u(106));cp.leftMargin=u(6);cp.rightMargin=u(6);cards.addView(card,cp);
+                      card.addView(new Art(this,i),new FrameLayout.LayoutParams(-1,-1));
+                      View overlay=new View(this);overlay.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x00000000,0x11000000,0xee000000},0));card.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+                      TextView label=text(NAMES[i],20,WHITE,true);label.setPadding(u(8),0,u(8),u(8));card.addView(label,new FrameLayout.LayoutParams(-1,u(44),Gravity.BOTTOM));
+                      TextView badge=text("HD",11,WHITE,true);badge.setGravity(Gravity.CENTER);badge.setBackground(shape(0xffb51b28,4,0));FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(u(28),u(18),Gravity.TOP|Gravity.RIGHT);bp.topMargin=u(7);bp.rightMargin=u(7);card.addView(badge,bp);
+                      if(progress.containsKey(i)){View bar=new View(this);bar.setBackgroundColor(RED);FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(u(202*Math.min(1f,progress.get(i)/12000f)),u(3),Gravity.BOTTOM|Gravity.LEFT);card.addView(bar,pp);}
+                      card.setOnFocusChangeListener((v,f)->{v.setForeground(f?shape(0x00000000,10,0xffff5d6e):null);v.animate().scaleX(f?1.045f:1f).scaleY(f?1.045f:1f).setDuration(130).start();v.setTranslationZ(f?u(5):0);});
+                      card.setOnClickListener(v->details(i));
+                  }
+              }
+              private void toggle(int i){if(saved.contains(i))saved.remove(i);else saved.add(i);persist();}
+              private void details(int i){
+                  new AlertDialog.Builder(this).setTitle(NAMES[i]).setMessage(DESCS[i]+"\n\nاین عنوان نمونه است. برای تست پخش، ویدیوی آزمایشی داخلی نمایش داده می‌شود.")
+                      .setPositiveButton("تماشا",(d,w)->play(i)).setNeutralButton(saved.contains(i)?"حذف از فهرست":"افزودن به فهرست",(d,w)->{toggle(i);render();}).setNegativeButton("بازگشت",null).show();
+              }
+              private void search(){
+                  EditText edit=new EditText(this);edit.setSingleLine(true);edit.setHint("نام فیلم یا سریال");
+                  new AlertDialog.Builder(this).setTitle("جستجو در محتوای نمونه").setView(edit).setPositiveButton("جستجو",(d,w)->{query=edit.getText().toString().trim();page="searchResults";render();}).setNegativeButton("لغو",null).show();
+              }
+              private void settings(){
+                  new AlertDialog.Builder(this).setTitle("Pooyan TV 2.0 Demo").setMessage("حالت آفلاین • بدون سرور و بدون ورود\nمحتوا و تصاویر نمونه هستند.\nنسخه مخصوص آزمایش رابط تلویزیون.").setPositiveButton("بستن",null).show();
+              }
+              private void play(int i){
+                  playing=i;playingNow=true;FrameLayout f=new FrameLayout(this);f.setBackgroundColor(Color.BLACK);
+                  player=new VideoView(this);f.addView(player,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+                  TextView notice=text("Pooyan TV  •  ویدیوی آزمایشی",16,WHITE,true);notice.setPadding(u(16),u(8),u(16),u(8));notice.setBackgroundColor(0x88000000);f.addView(notice,new FrameLayout.LayoutParams(-1,u(42),Gravity.TOP));
+                  LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER);controls.setBackgroundColor(0x88000000);f.addView(controls,new FrameLayout.LayoutParams(-1,u(64),Gravity.BOTTOM));
+                  for(String t:new String[]{"بازگشت","− ۵ ثانیه","پخش / مکث","+ ۵ ثانیه"}){TextView b=button(t,0xff24242b,()->{if(t.equals("بازگشت"))exitPlayer();else if(t.startsWith("−"))player.seekTo(Math.max(0,player.getCurrentPosition()-5000));else if(t.startsWith("+"))player.seekTo(Math.min(player.getDuration(),player.getCurrentPosition()+5000));else if(player.isPlaying())player.pause();else player.start();});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(u(180),u(46));p.setMargins(u(6),0,u(6),0);controls.addView(b,p);}
+                  setContentView(f);player.setVideoURI(Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.demo));
+                  player.setOnPreparedListener(mp->{if(progress.containsKey(i))player.seekTo(progress.get(i));player.start();});
+                  player.setOnCompletionListener(mp->{progress.remove(i);persist();player.seekTo(0);player.pause();});
+                  player.setOnErrorListener((mp,a,b)->{Toast.makeText(this,"خطای پخش نمونه",Toast.LENGTH_SHORT).show();return true;});
+                  controls.getChildAt(2).requestFocus();
+              }
+              private void exitPlayer(){if(player!=null){int pos=player.getCurrentPosition();if(pos>0&&pos<player.getDuration()-700)progress.put(playing,pos);persist();player.stopPlayback();}home();}
+              @Override public void onBackPressed(){if(playingNow){exitPlayer();}else if(!page.equals("home")){page="home";render();nav.get("home").requestFocus();}else super.onBackPressed();}
+              @Override protected void onPause(){super.onPause();if(playingNow&&player!=null){int p=player.getCurrentPosition();if(p>0)progress.put(playing,p);persist();player.pause();}}
+              private static final class Art extends View {
+                  final int index; final Paint paint=new Paint(3);
+                  final int[][] palette={{0xff273849,0xffc07958,0xff161e2a},{0xff203d47,0xff9fa9a2,0xff14292b},{0xff51342f,0xffdda366,0xff342528},{0xff1a4165,0xffa4c4d5,0xff263c55},{0xff72533c,0xffd5b67e,0xff493127},{0xff131e36,0xff566b9c,0xff101521},{0xff143d51,0xff74a6b0,0xff102733},{0xff4c3434,0xffde9d63,0xff2e2429},{0xff3f5947,0xffc5b07b,0xff2b3b37},{0xff263947,0xffacb9ca,0xff253444}};
+                  Art(Context c,int i){super(c);index=i;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+                  @Override protected void onDraw(Canvas c){
+                      super.onDraw(c);float w=getWidth(),h=getHeight();int[] p=palette[index%palette.length];
+                      paint.setShader(new LinearGradient(0,0,w*.15f,h,new int[]{p[0],p[1],p[2]},new float[]{0,.58f,1},Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,paint);paint.setShader(null);
+                      paint.setColor(0x32fff0c8);c.drawCircle(w*.29f,h*.28f,h*.16f,paint);
+                      Random r=new Random(91+index);
+                      for(int layer=0;layer<3;layer++){
+                          Path a=new Path();a.moveTo(0,h);a.lineTo(0,h*(.45f+layer*.15f));for(int j=0;j<=12;j++){float x=w*j/12f;float y=h*(.39f+layer*.15f+r.nextFloat()*.19f);a.lineTo(x,y);}a.lineTo(w,h);a.close();
+                          paint.setColor(layer==0?0x66485460:layer==1?0xaa26313a:0xe5121923);c.drawPath(a,paint);
+                      }
+                      if(index==0||index==5||index==7){for(int j=0;j<20;j++){float x=w*j/20f;float bh=h*(.06f+r.nextFloat()*.20f);paint.setColor(0xff17212c);c.drawRect(x,h*.83f-bh,x+w*.043f,h*.84f,paint);paint.setColor(0x99ecae70);for(int k=0;k<3;k++)c.drawRect(x+w*.011f,h*.83f-bh+k*h*.033f,x+w*.018f,h*.83f-bh+k*h*.033f+h*.014f,paint);}}
+                      else {paint.setColor(0xff19232b);Path road=new Path();road.moveTo(w*.37f,h*.63f);road.lineTo(w*.43f,h*.63f);road.lineTo(w*.77f,h);road.lineTo(w*.15f,h);road.close();c.drawPath(road,paint);paint.setColor(0x99d1bd85);paint.setStrokeWidth(Math.max(1,h*.009f));c.drawLine(w*.4f,h*.68f,w*.46f,h*.94f,paint);}
+                      paint.setColor(0xff171c24);float cx=w*.22f,cy=h*.66f,sz=h*.13f;c.drawCircle(cx,cy-sz*.9f,sz*.34f,paint);c.drawRoundRect(cx-sz*.5f,cy-sz*.55f,cx+sz*.5f,cy+sz*1.1f,sz*.36f,sz*.36f,paint);
+                      paint.setShader(new LinearGradient(0,0,0,h,new int[]{0x00000000,0x00000000,0x95000000},null,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,paint);paint.setShader(null);
+                  }
+              }
+          }
+          EOF
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          for name,w,h in [('icon',144,144),('banner',320,180)]:
+              im=Image.new('RGB',(w,h),'#100e15')
+              d=ImageDraw.Draw(im)
+              x=w//2; y=int(h*.4)
+              d.rounded_rectangle((x-32,y-23,x+32,y+23),radius=10,fill='#e51b32')
+              d.polygon([(x-9,y-14),(x-9,y+14),(x+18,y)],fill='white')
+              f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',int(h*.12))
+              d.text((x,int(h*.77)),'Pooyan TV 2',font=f,anchor='mm',fill='white')
+              im.save('res/drawable/'+name+'.png')
+          PY
+          command -v ffmpeg
+          ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 12 -af volume=0.025 -c:v libx264 -preset fast -crf 26 -pix_fmt yuv420p -c:a aac -movflags +faststart res/raw/demo.mp4
+      - name: Compile and sign Android TV APK
+        run: |
+          set -eu
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          "$sdk/aapt2" compile --dir res -o compiled.zip
+          "$sdk/aapt2" link -I "$jar" --manifest AndroidManifest.xml --java gen -o unsigned.apk compiled.zip
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$jar" -d classes $(find src gen -name '*.java')
+          jar cf classes.jar -C classes .
+          "$sdk/d8" --min-api 23 --lib "$jar" --output dex classes.jar
+          zip -q -j unsigned.apk dex/classes.dex
+          "$sdk/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore "$RUNNER_TEMP/demo.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Pooyan TV Offline Demo"
+          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/demo.jks" --ks-pass pass:android --key-pass pass:android --out dist/PooyanTV2-Offline-Demo1.apk aligned.apk
+          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo1.apk
+          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo1.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PooyanTV2-Offline-Demo1
+          path: dist/PooyanTV2-Offline-Demo1.apk
+          if-no-files-found: error
+          retention-days: 7
