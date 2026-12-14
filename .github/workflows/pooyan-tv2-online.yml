@@ -1,0 +1,877 @@
+name: Pooyan TV 2 online preview
+on:
+  push:
+    paths:
+      - '.github/workflows/pooyan-tv2-online.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Create offline application
+        run: |
+          set -eu
+          mkdir -p src/com/pooyan/tv/demo2 res/raw res/drawable gen classes dex dist
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+           <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="32"/>
+           <uses-permission android:name="android.permission.INTERNET"/>
+           <uses-feature android:name="android.software.leanback" android:required="false"/>
+           <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+           <application android:label="Pooyan TV 2 Online" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon" android:banner="@drawable/banner" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+            <activity android:name="com.pooyan.tv.demo2.MainActivity" android:screenOrientation="landscape" android:exported="true">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+           </application>
+          </manifest>
+          EOF
+          cat > src/com/pooyan/tv/demo2/MainActivity.java <<'EOF'
+          package com.pooyan.tv.demo2;
+          
+          import android.app.*;
+          import android.os.Bundle;
+          import android.content.*;
+          import android.content.res.Configuration;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.net.Uri;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+          
+          public final class MainActivity extends Activity {
+              private static final int BG=0xff0a0a0e, RED=0xffe51b32, WHITE=0xfff8f6f4, MUTED=0xffb5b4be;
+              private String[] NAMES=new String[0], DESCS=new String[0];
+              private long[] mediaIds=new long[0];
+              private String[] seriesNames=new String[0];
+              private int[] seasons=new int[0], episodes=new int[0], years=new int[0];
+              private long[] sizes=new long[0];
+              private OnlineApi api;
+              private final java.util.concurrent.ExecutorService network=java.util.concurrent.Executors.newSingleThreadExecutor();
+              private String userScope="";
+              private boolean catalogueLoading=false;
+              private int catalogueEpoch=0;
+              private final Set<Integer> saved=new LinkedHashSet<>();
+              private final Map<Integer,Integer> progress=new HashMap<>();
+              private float scale=1;
+              private FrameLayout root,hero;
+              private LinearLayout rail,body;
+              private ScrollView scroll;
+              private final Map<String,TextView> nav=new LinkedHashMap<>();
+              private String page="home", query="";
+              private int featured=0;
+              private TextView firstContent;
+              private androidx.media3.exoplayer.ExoPlayer player;
+              private int playing=-1;
+              private boolean playingNow=false;
+              private int u(float n){return Math.max(1,Math.round(n*scale));}
+              @Override public void onCreate(Bundle b){
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  getWindow().getDecorView().setSystemUiVisibility(5894|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                  scale=Math.min(getResources().getDisplayMetrics().widthPixels/1280f,getResources().getDisplayMetrics().heightPixels/720f);
+                  api=new OnlineApi(this);
+                  login();
+                  if(api.configured()&&api.hasSavedSession())restoreOnlineSession();
+              }
+              private String itemKey(int i){return userScope+"_"+mediaIds[i];}
+              private void loadLocal(){
+                  saved.clear();progress.clear();
+                  for(int i=0;i<mediaIds.length;i++){
+                      if(getPreferences(0).getBoolean("fav_"+itemKey(i),false))saved.add(i);
+                      int p=getPreferences(0).getInt("pos_"+itemKey(i),0);if(p>0)progress.put(i,p);
+                  }
+              }
+              private void persist(){
+                  if(userScope.isEmpty())return;
+                  android.content.SharedPreferences.Editor e=getPreferences(0).edit();
+                  for(int i=0;i<mediaIds.length;i++){
+                      e.putBoolean("fav_"+itemKey(i),saved.contains(i));
+                      e.putInt("pos_"+itemKey(i),progress.containsKey(i)?progress.get(i):0);
+                  }
+                  e.apply();
+              }
+              private GradientDrawable shape(int color,int radius,int border){
+                  GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(u(radius));if(border!=0)d.setStroke(u(2),border);return d;
+              }
+              private GradientDrawable gradient(GradientDrawable.Orientation o,int[] c,int radius){
+                  GradientDrawable d=new GradientDrawable(o,c);d.setCornerRadius(u(radius));return d;
+              }
+              private TextView text(String t,float size,int color,boolean bold){
+                  TextView v=new TextView(this);v.setText(t);v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(size));v.setTextColor(color);v.setIncludeFontPadding(false);v.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);v.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;
+              }
+              private FrameLayout.LayoutParams fp(int w,int h,int g,int x,int y){
+                  FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(w<0?w:u(w),h<0?h:u(h),g);p.leftMargin=u(x);p.topMargin=u(y);return p;
+              }
+              private void focus(View v,int base,int r){
+                  v.setFocusable(true);v.setClickable(true);v.setBackground(shape(base,r,0));
+                  v.setOnFocusChangeListener((w,f)->{w.setBackground(shape(f?RED:base,r,f?0xffffa3a9:0));w.animate().scaleX(f?1.035f:1f).scaleY(f?1.035f:1f).setDuration(125).start();});
+              }
+              private TextView button(String title,int color,Runnable click){
+                  TextView v=text(title,19,WHITE,true);v.setGravity(Gravity.CENTER);focus(v,color,8);v.setOnClickListener(w->click.run());return v;
+              }
+              // Offline demonstration only. No real credentials or passwords are stored.
+              private boolean loginVisible=false;
+              private ImageView qrImage;
+              private TextView qrStatus,loginError,loginServer;
+              private TextView loginSubmit;
+              private int pairGeneration=0;
+              private boolean loginBusy=false;
+              private final android.os.Handler pairHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+              private void stopPairing(){pairGeneration++;pairHandler.removeCallbacksAndMessages(null);}
+              private String friendly(Throwable t){
+                  if(t instanceof OnlineApi.HttpFailure){
+                      int s=((OnlineApi.HttpFailure)t).status;
+                      if(s==401)return "ورود نامعتبر یا نشست منقضی شده است.";
+                      if(s==403)return "دسترسی، اعتبار اشتراک یا محدودیت دستگاه مجاز نیست.";
+                      if(s==429)return "سرور شلوغ است؛ دوباره تلاش کنید.";
+                  }
+                  return "ارتباط امن با سرور برقرار نشد.";
+              }
+              private void restoreOnlineSession(){
+                  if(loginBusy)return;
+                  stopPairing();loginBusy=true;loginError.setText("در حال بررسی نشست ذخیره‌شده…");loginSubmit.setEnabled(false);
+                  network.execute(()->{
+                      try{
+                          org.json.JSONObject me=api.me();
+                          if(me.optBoolean("Admin")){api.logout();throw new OnlineApi.HttpFailure(403);}
+                          String scope=api.scope(me.getLong("ID"));
+                          runOnUiThread(()->onlineReady(scope));
+                      }catch(Exception e){
+                          runOnUiThread(()->{if(isFinishing()||isDestroyed()||!loginVisible)return;loginBusy=false;loginSubmit.setEnabled(true);loginError.setText(friendly(e));startPairing();});
+                      }
+                  });
+              }
+              private void onlineReady(String scope){
+                  if(isFinishing()||isDestroyed()||!loginVisible)return;
+                  userScope=scope;loginBusy=false;page="home";
+                  NAMES=new String[0];DESCS=new String[0];mediaIds=new long[0];seriesNames=new String[0];
+                  seasons=new int[0];episodes=new int[0];years=new int[0];sizes=new long[0];saved.clear();progress.clear();
+                  home();refreshCatalogue();
+              }
+              private void startPairing(){
+                  stopPairing();
+                  if(!loginVisible||loginBusy)return;
+                  final int generation=pairGeneration;
+                  qrImage.setImageDrawable(null);
+                  if(!api.configured()){qrStatus.setText("ابتدا آدرس سرور را تنظیم کنید.");return;}
+                  qrStatus.setText("در حال دریافت QR از سرور…");
+                  network.execute(()->{
+                      try{
+                          org.json.JSONObject pair=api.startPair();
+                          final String code=pair.getString("Code"),secret=pair.getString("Secret");
+                          byte[] bytes=android.util.Base64.decode(pair.getString("PNG"),android.util.Base64.DEFAULT);
+                          final Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                          if(bitmap==null)throw new java.io.IOException("QR");
+                          final long end=android.os.SystemClock.elapsedRealtime()+120000L;
+                          runOnUiThread(()->{
+                              if(!loginVisible||generation!=pairGeneration)return;
+                              qrImage.setImageBitmap(bitmap);qrStatus.setText("با دوربین گوشی اسکن کنید.\nاعتبار کد: ۲ دقیقه");
+                              pollPair(generation,code,secret,end);
+                          });
+                      }catch(Exception e){runOnUiThread(()->{if(loginVisible&&generation==pairGeneration)qrStatus.setText(friendly(e));});}
+                  });
+              }
+              private void pollPair(int generation,String code,String secret,long end){
+                  pairHandler.postDelayed(()->{
+                      if(!loginVisible||loginBusy||generation!=pairGeneration)return;
+                      if(android.os.SystemClock.elapsedRealtime()>=end){qrImage.setImageDrawable(null);qrStatus.setText("اعتبار کد تمام شد؛ کد جدید بگیرید.");return;}
+                      network.execute(()->{
+                          try{
+                              org.json.JSONObject result=api.pollPair(code,secret);
+                              if(result==null){runOnUiThread(()->pollPair(generation,code,secret,end));return;}
+                              runOnUiThread(()->{
+                                  if(!loginVisible||loginBusy||generation!=pairGeneration)return;
+                                  loginBusy=true;stopPairing();loginSubmit.setEnabled(false);
+                                  network.execute(()->{
+                                      try{api.accept(result);org.json.JSONObject me=api.me();if(me.optBoolean("Admin")){api.logout();throw new OnlineApi.HttpFailure(403);}
+                                          String scope=api.scope(me.getLong("ID"));runOnUiThread(()->onlineReady(scope));}
+                                      catch(Exception e){runOnUiThread(()->{if(!loginVisible||isDestroyed())return;loginBusy=false;loginSubmit.setEnabled(true);loginError.setText(friendly(e));startPairing();});}
+                                  });
+                              });
+                          }catch(Exception e){runOnUiThread(()->{if(!loginVisible||generation!=pairGeneration)return;if(e instanceof OnlineApi.HttpFailure&&((OnlineApi.HttpFailure)e).status==401){qrImage.setImageDrawable(null);qrStatus.setText("کد منقضی شد؛ کد جدید بگیرید.");}else{qrStatus.setText("در انتظار ارتباط با سرور…");pollPair(generation,code,secret,end);}});}
+                      });
+                  },3000);
+              }
+              private void serverDialog(){
+                  if(loginBusy)return;
+                  EditText e=new EditText(this);e.setSingleLine(true);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);e.setText(api.base());e.setHint("https://server.example:10443");
+                  new AlertDialog.Builder(this).setTitle("آدرس HTTPS سرور").setView(e)
+                      .setPositiveButton("ذخیره",(d,w)->{
+                          try{
+                              String endpoint=OnlineApi.validateBase(e.getText().toString());
+                              stopPairing();catalogueEpoch++;
+                              network.execute(()->{api.configure(endpoint);runOnUiThread(()->{if(!isDestroyed()){userScope="";login();}});});
+                          }catch(Exception invalid){Toast.makeText(this,"آدرس HTTPS معتبر وارد کنید.",Toast.LENGTH_LONG).show();}
+                      }).setNegativeButton("لغو",null).show();
+              }
+              private void login(){
+                  loginVisible=true;loginBusy=false;
+                  playingNow=false;
+                  FrameLayout screen=new FrameLayout(this);
+                  screen.setBackground(gradient(GradientDrawable.Orientation.TL_BR,new int[]{0xff241017,BG,0xff12141e},0));
+                  screen.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  LinearLayout panel=new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setPadding(u(38),u(28),u(38),u(28));
+                  panel.setBackground(shape(0xff171820,18,0xff38323c));
+                  LinearLayout columns=new LinearLayout(this);
+                  columns.setOrientation(LinearLayout.HORIZONTAL);columns.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  columns.setGravity(Gravity.CENTER_VERTICAL);
+                  screen.addView(columns,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+                  columns.addView(panel,new LinearLayout.LayoutParams(u(540),-2));
+                  LinearLayout qrPanel=new LinearLayout(this);
+                  qrPanel.setOrientation(LinearLayout.VERTICAL);qrPanel.setGravity(Gravity.CENTER);
+                  qrPanel.setPadding(u(20),u(22),u(20),u(22));qrPanel.setBackground(shape(0xff171820,18,0xff38323c));
+                  LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(u(330),-2);qp.setMarginStart(u(20));columns.addView(qrPanel,qp);
+                  TextView qrTitle=text("ورود با گوشی",24,WHITE,true);qrTitle.setGravity(Gravity.CENTER);qrPanel.addView(qrTitle,new LinearLayout.LayoutParams(-1,u(42)));
+                  qrImage=new ImageView(this);qrImage.setScaleType(ImageView.ScaleType.FIT_CENTER);qrImage.setContentDescription("کد QR ورود به حساب");
+                  qrPanel.addView(qrImage,new LinearLayout.LayoutParams(u(230),u(230)));
+                  qrStatus=text("در حال آماده‌سازی کد...",15,MUTED,false);qrStatus.setGravity(Gravity.CENTER);qrPanel.addView(qrStatus,new LinearLayout.LayoutParams(-1,u(86)));
+                  TextView refresh=button("کد جدید",0xff29272e,()->startPairing());
+                  qrPanel.addView(refresh,new LinearLayout.LayoutParams(-1,u(46)));
+                  TextView logo=text("Pooyan TV  2.0",33,WHITE,true);
+                  logo.setGravity(Gravity.CENTER);
+                  panel.addView(logo,new LinearLayout.LayoutParams(-1,u(52)));
+                  TextView title=text("ورود به حساب کاربری",23,WHITE,true);
+                  panel.addView(title,new LinearLayout.LayoutParams(-1,u(44)));
+                  TextView hint=text("با حساب دریافتی از مدیر وارد شوید.",16,MUTED,false);
+                  hint.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+                  panel.addView(hint,new LinearLayout.LayoutParams(-1,u(30)));
+                  loginServer=button(api.configured()?"تنظیم سرور":"تنظیم آدرس سرور",0xff29272e,()->serverDialog());panel.addView(loginServer,new LinearLayout.LayoutParams(-1,u(40)));
+                  panel.addView(text("نام کاربری",16,WHITE,true),new LinearLayout.LayoutParams(-1,u(28)));
+                  EditText user=new EditText(this);
+                  user.setSingleLine(true);user.setTextColor(WHITE);user.setHintTextColor(MUTED);
+                  user.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(20));
+                  user.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_NORMAL);
+                  user.setTextDirection(View.TEXT_DIRECTION_LTR);user.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+                  user.setHint("Username");user.setPadding(u(15),0,u(15),0);user.setBackground(shape(0xff262730,8,0xff454650));
+                  panel.addView(user,new LinearLayout.LayoutParams(-1,u(52)));
+                  panel.addView(text("رمز عبور",16,WHITE,true),new LinearLayout.LayoutParams(-1,u(38)));
+                  EditText pass=new EditText(this);
+                  pass.setSingleLine(true);pass.setTextColor(WHITE);pass.setHintTextColor(MUTED);
+                  pass.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(20));
+                  pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  pass.setTextDirection(View.TEXT_DIRECTION_LTR);pass.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+                  pass.setHint("••••••");pass.setPadding(u(15),0,u(15),0);pass.setBackground(shape(0xff262730,8,0xff454650));
+                  panel.addView(pass,new LinearLayout.LayoutParams(-1,u(52)));
+                  loginError=text("",15,0xffff7884,true);panel.addView(loginError,new LinearLayout.LayoutParams(-1,u(36)));
+                  Runnable submit=()->{
+                      if(loginBusy)return;
+                      final String name=user.getText().toString().trim(),password=pass.getText().toString();
+                      if(name.isEmpty()||password.isEmpty()){loginError.setText("نام کاربری و رمز عبور را وارد کنید.");return;}
+                      if(!api.configured()){serverDialog();return;}
+                      android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+                      if(imm!=null)imm.hideSoftInputFromWindow(pass.getWindowToken(),0);
+                      pass.setText("");stopPairing();loginBusy=true;loginSubmit.setEnabled(false);loginError.setText("در حال ورود…");
+                      network.execute(()->{
+                          try{
+                              api.login(name,password);org.json.JSONObject me=api.me();
+                              if(me.optBoolean("Admin")){api.logout();throw new OnlineApi.HttpFailure(403);}
+                              String scope=api.scope(me.getLong("ID"));runOnUiThread(()->onlineReady(scope));
+                          }catch(Exception e){runOnUiThread(()->{if(isDestroyed()||!loginVisible)return;loginBusy=false;loginSubmit.setEnabled(true);loginError.setText(friendly(e));startPairing();});}
+                      });
+                  };
+                  loginSubmit=button("ورود",RED,submit);
+                  panel.addView(loginSubmit,new LinearLayout.LayoutParams(-1,u(54)));
+                  pass.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+                  pass.setOnEditorActionListener((v,a,event)->{if(a==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit.run();return true;}return false;});
+                  setContentView(screen);user.requestFocus();startPairing();
+              }
+              private void account(){
+                  network.execute(()->{
+                      try{
+                          org.json.JSONObject m=api.me();long expiry=m.getLong("Expires"),quota=m.getLong("Quota"),used=m.getLong("Used"),speed=m.getLong("Kbps");
+                          String date=expiry==0?"نامحدود":java.text.DateFormat.getDateTimeInstance().format(new Date(expiry*1000L));
+                          String info="نام کاربری: "+m.getString("Username")+"\nاعتبار: "+date+"\nحجم مصرفی: "+bytesText(used)+"\nسقف حجم: "+(quota==0?"نامحدود":bytesText(quota))+"\nسرعت: "+(speed==0?"نامحدود":speed+" kbps")+"\nتعداد دستگاه مجاز: "+m.getLong("Devices");
+                          runOnUiThread(()->{if(isDestroyed()||loginVisible)return;new AlertDialog.Builder(this).setTitle("حساب کاربری من").setMessage(info).setPositiveButton("بستن",null).setNegativeButton("خروج از حساب",(d,w)->signOut()).show();});
+                      }catch(Exception e){runOnUiThread(()->{if(!isDestroyed())new AlertDialog.Builder(this).setTitle("حساب کاربری").setMessage(friendly(e)).setPositiveButton("بستن",null).setNegativeButton("خروج از حساب",(d,w)->signOut()).show();});}
+                  });
+              }
+              private String bytesText(long n){return String.format(java.util.Locale.US,"%.2f GB",n/1e9);}
+              private void signOut(){
+                  stopPairing();catalogueEpoch++;stopPlaybackEngine();
+                  network.execute(()->{api.logout();runOnUiThread(()->{if(!isDestroyed()){userScope="";saved.clear();progress.clear();login();}});});
+              }
+              private void refreshCatalogue(){
+                  if(catalogueLoading||loginVisible||playingNow)return;
+                  catalogueLoading=true;final int epoch=++catalogueEpoch;
+                  network.execute(()->{
+                      try{
+                          org.json.JSONArray list=api.catalogue();
+                          int count=list.length();
+                          String[] names=new String[count],desc=new String[count],series=new String[count];
+                          long[] ids=new long[count],sz=new long[count];int[] ss=new int[count],ep=new int[count],yy=new int[count];
+                          for(int i=0;i<count;i++){
+                              org.json.JSONObject m=list.getJSONObject(i);
+                              ids[i]=m.getLong("ID");names[i]=m.getString("Title");desc[i]=m.optString("Description","");series[i]=m.optString("Series","");
+                              ss[i]=m.optInt("Season");ep[i]=m.optInt("Episode");yy[i]=m.optInt("Year");sz[i]=m.getLong("Size");
+                              if(!series[i].isEmpty())names[i]=series[i]+" — "+names[i];
+                          }
+                          runOnUiThread(()->{
+                              catalogueLoading=false;if(isDestroyed()||loginVisible||playingNow||epoch!=catalogueEpoch)return;
+                              NAMES=names;DESCS=desc;mediaIds=ids;seriesNames=series;seasons=ss;episodes=ep;years=yy;sizes=sz;featured=0;loadLocal();render();
+                          });
+                      }catch(Exception e){runOnUiThread(()->{catalogueLoading=false;if(isDestroyed()||loginVisible||epoch!=catalogueEpoch)return;Toast.makeText(this,friendly(e),Toast.LENGTH_LONG).show();});}
+                  });
+              }
+              private int[] category(boolean series){ArrayList<Integer> a=new ArrayList<>();for(int i=0;i<mediaIds.length;i++)if((!seriesNames[i].isEmpty())==series)a.add(i);return toArray(a);}
+              private int[] limit(int[] a,int max){return a.length>max?java.util.Arrays.copyOf(a,max):a;}
+              private String meta(int i){return (years[i]>0?years[i]+"  •  ":"")+(seriesNames[i].isEmpty()?"فیلم":"فصل "+seasons[i]+"، قسمت "+episodes[i])+"  •  "+bytesText(sizes[i]);}
+              private void home(){
+                  loginVisible=false;stopPairing();
+                  playingNow=false;player=null;nav.clear();
+                  root=new FrameLayout(this);root.setBackgroundColor(BG);
+                  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);root.addView(row,new FrameLayout.LayoutParams(-1,-1));
+                  rail=new LinearLayout(this);rail.setOrientation(LinearLayout.VERTICAL);rail.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);rail.setPadding(u(12),u(22),u(12),u(16));rail.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff1a1318,0xff121014,0xff3d101b},0));
+                  row.addView(rail,new LinearLayout.LayoutParams(u(160),-1));
+                  TextView brand=text("▶",46,RED,true);brand.setGravity(Gravity.CENTER);rail.addView(brand,new LinearLayout.LayoutParams(-1,u(53)));
+                  TextView logo=text("Pooyan TV",23,WHITE,true);logo.setGravity(Gravity.CENTER);rail.addView(logo,new LinearLayout.LayoutParams(-1,u(42)));
+                  View gap=new View(this);rail.addView(gap,new LinearLayout.LayoutParams(-1,u(30)));
+                  nav("home","خانه   ⌂");nav("search","جستجو   ⌕");nav("movies","فیلم‌ها   ▤");nav("series","سریال‌ها   ▣");nav("saved","فهرست من   ♡");nav("account","حساب من   ◉");nav("settings","تنظیمات   ⚙");
+                  rail.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));
+                  TextView demo=text("نسخه آزمایشی آنلاین",11,MUTED,true);demo.setGravity(Gravity.CENTER);rail.addView(demo,new LinearLayout.LayoutParams(-1,u(24)));
+                  scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);scroll.setClipToPadding(false);scroll.setFocusable(false);
+                  row.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
+                  body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(u(20),u(12),u(20),u(24));body.setClipChildren(false);body.setClipToPadding(false);scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
+                  setContentView(root);render();nav.get(page.equals("searchResults")?"search":page).requestFocus();
+              }
+              private void nav(String key,String label){
+                  TextView v=text(label,18,WHITE,true);v.setPadding(u(8),0,u(12),0);v.setFocusable(true);v.setClickable(true);
+                  v.setOnFocusChangeListener((w,f)->paintNav());
+                  v.setOnClickListener(w->{if(key.equals("search"))search();else if(key.equals("settings"))settings();else if(key.equals("account"))account();else {page=key;render();}});
+                  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,u(46));p.bottomMargin=u(8);rail.addView(v,p);nav.put(key,v);
+              }
+              private void paintNav(){for(Map.Entry<String,TextView> e:nav.entrySet()){boolean f=e.getValue().hasFocus(), selected=e.getKey().equals(page);e.getValue().setBackground(shape(f?RED:selected?0xff691321:0x00000000,9,f?0xffff6270:0));}}
+              private void render(){
+                  body.removeAllViews();firstContent=null;paintNav();
+                  if(page.equals("home")){
+                      if(NAMES.length>0)addHero(featured);
+                      else{
+                          body.addView(text("کاتالوگ سرور هنوز خالی است یا در حال دریافت است.",22,WHITE,true),new LinearLayout.LayoutParams(-1,u(70)));
+                          body.addView(button("دریافت دوباره کاتالوگ",RED,()->refreshCatalogue()),new LinearLayout.LayoutParams(u(290),u(50)));
+                      }
+                      shelf("فیلم‌ها",limit(category(false),20));shelf("سریال‌ها",limit(category(true),20));
+                      if(!progress.isEmpty())shelf("ادامه تماشا",toArray(progress.keySet()));
+                      if(!saved.isEmpty())shelf("فهرست من",toArray(saved));
+                  }else if(page.equals("movies")){shelf("فیلم‌ها",category(false));}
+                  else if(page.equals("series")){shelf("سریال‌ها",category(true));}
+                  else if(page.equals("saved")){shelf("فهرست من",toArray(saved));}
+                  else if(page.equals("searchResults")){
+                      ArrayList<Integer> a=new ArrayList<>();for(int i=0;i<NAMES.length;i++)if(NAMES[i].toLowerCase(java.util.Locale.ROOT).contains(query.toLowerCase(java.util.Locale.ROOT)))a.add(i);shelf("نتایج جستجو",toArray(a));
+                  }
+                  scroll.post(()->scroll.scrollTo(0,0));
+              }
+              private int[] toArray(Collection<Integer> x){int[] a=new int[x.size()];int j=0;for(int i:x)a[j++]=i;return a;}
+              private void addHero(int i){
+                  hero=new FrameLayout(this);hero.setBackground(shape(0xff1c2028,12,0));hero.setClipToOutline(true);
+                  body.addView(hero,new LinearLayout.LayoutParams(-1,u(260)));
+                  hero.addView(new Art(this,i),new FrameLayout.LayoutParams(-1,-1));
+                  View shade=new View(this);shade.setBackground(gradient(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0x000a0a0e,0x440a0a0e,0xe90a0a0e,0xff0a0a0e},0));hero.addView(shade,new FrameLayout.LayoutParams(-1,-1));
+                  LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);info.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);info.setPadding(u(20),u(12),u(20),u(12));
+                  FrameLayout.LayoutParams ip=new FrameLayout.LayoutParams(u(520),-1,Gravity.RIGHT);hero.addView(info,ip);
+                  TextView tag=text("منتخب کتابخانه",15,0xffff6b76,true);info.addView(tag,new LinearLayout.LayoutParams(-1,u(28)));
+                  TextView title=text(NAMES[i],45,WHITE,true);title.setMaxLines(1);info.addView(title,new LinearLayout.LayoutParams(-1,u(60)));
+                  info.addView(text(meta(i),17,MUTED,true),new LinearLayout.LayoutParams(-1,u(30)));
+                  TextView desc=text(DESCS[i],17,WHITE,false);desc.setMaxLines(2);info.addView(desc,new LinearLayout.LayoutParams(-1,u(48)));
+                  LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.RIGHT);actions.setOrientation(LinearLayout.HORIZONTAL);info.addView(actions,new LinearLayout.LayoutParams(-1,u(54)));
+                  TextView fav=button(saved.contains(i)?"✓ در فهرست":"＋ فهرست من",0xff29272e,()->{toggle(i);render();});actions.addView(fav,new LinearLayout.LayoutParams(u(162),u(48)));
+                  TextView play=button("▶  تماشا",RED,()->play(i));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(u(170),u(48));p.leftMargin=u(12);actions.addView(play,p);firstContent=play;
+              }
+              private void shelf(String title,int[] ids){
+                  TextView h=text(title+"  ▌",24,WHITE,true);LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,u(36));hp.topMargin=u(10);body.addView(h,hp);
+                  if(ids.length==0){body.addView(text("موردی برای نمایش نیست",20,MUTED,false),new LinearLayout.LayoutParams(-1,u(80)));return;}
+                  HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);hs.setFillViewport(true);hs.setClipToPadding(false);hs.setFocusable(false);
+                  LinearLayout cards=new LinearLayout(this);cards.setOrientation(LinearLayout.HORIZONTAL);cards.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);cards.setPadding(u(4),u(5),u(4),u(5));cards.setClipChildren(false);hs.addView(cards,new FrameLayout.LayoutParams(-2,-2));
+                  body.addView(hs,new LinearLayout.LayoutParams(-1,u(116)));
+                  for(int i:ids){
+                      FrameLayout card=new FrameLayout(this);card.setBackground(shape(0xff22242b,10,0));card.setClipToOutline(true);card.setFocusable(true);card.setClickable(true);card.setContentDescription(NAMES[i]);
+                      LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(u(202),u(106));cp.leftMargin=u(6);cp.rightMargin=u(6);cards.addView(card,cp);
+                      card.addView(new Art(this,i),new FrameLayout.LayoutParams(-1,-1));
+                      View overlay=new View(this);overlay.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x00000000,0x11000000,0xee000000},0));card.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+                      TextView label=text(NAMES[i],20,WHITE,true);label.setPadding(u(8),0,u(8),u(8));card.addView(label,new FrameLayout.LayoutParams(-1,u(44),Gravity.BOTTOM));
+                      if(progress.containsKey(i)){TextView resume=text("ادامه تماشا",12,WHITE,true);resume.setGravity(Gravity.CENTER);resume.setBackground(shape(0xff9f182a,4,0));card.addView(resume,new FrameLayout.LayoutParams(u(95),u(22),Gravity.TOP|Gravity.RIGHT));}
+                      card.setOnFocusChangeListener((v,f)->{v.setForeground(f?shape(0x00000000,10,0xffff5d6e):null);v.animate().scaleX(f?1.045f:1f).scaleY(f?1.045f:1f).setDuration(130).start();v.setTranslationZ(f?u(5):0);});
+                      card.setOnClickListener(v->details(i));
+                  }
+              }
+              private void toggle(int i){if(saved.contains(i))saved.remove(i);else saved.add(i);persist();}
+              private void details(int i){
+                  new AlertDialog.Builder(this).setTitle(NAMES[i]).setMessage(DESCS[i]+"\n\n"+meta(i))
+                      .setPositiveButton("تماشا",(d,w)->play(i)).setNeutralButton(saved.contains(i)?"حذف از فهرست":"افزودن به فهرست",(d,w)->{toggle(i);render();}).setNegativeButton("بازگشت",null).show();
+              }
+              private void search(){
+                  EditText edit=new EditText(this);edit.setSingleLine(true);edit.setHint("نام فیلم یا سریال");
+                  new AlertDialog.Builder(this).setTitle("جستجو در کتابخانه").setView(edit).setPositiveButton("جستجو",(d,w)->{query=edit.getText().toString().trim();page="searchResults";render();}).setNegativeButton("لغو",null).show();
+              }
+              private void settings(){
+                  new AlertDialog.Builder(this).setTitle("Pooyan TV 2.0 Online Preview").setMessage("اتصال: "+api.base()+"\nنسخه آزمایشی آنلاین؛ تصاویر موقت هستند.")
+                      .setPositiveButton("به‌روزرسانی کاتالوگ",(d,w)->refreshCatalogue()).setNeutralButton("تنظیم سرور",(d,w)->serverDialog()).setNegativeButton("بستن",null).show();
+              }
+              private FrameLayout playbackRoot;
+              private LinearLayout playerOverlay;
+              private TextView playerToggle,playerTime,playerTitle,playerState;
+              private SeekBar playerSeek;
+              private final android.os.Handler playbackHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+              private boolean controlsVisible=false, userSeeking=false;
+              private int playbackGeneration=0;
+              private final Runnable hideControls=()->{
+                  if(playingNow&&player!=null&&player.isPlaying()&&!userSeeking)hidePlayerControls();
+              };
+              private final Runnable playbackTick=new Runnable(){
+                  @Override public void run(){
+                      if(!playingNow||player==null)return;
+                      updatePlayerUi();
+                      playbackHandler.postDelayed(this,250);
+                  }
+              };
+              private void play(int i){
+                  stopPlaybackEngine();
+                  playing=i;playingNow=true;userSeeking=false;
+                  final int generation=++playbackGeneration;
+                  playbackRoot=new FrameLayout(this);playbackRoot.setBackgroundColor(Color.BLACK);
+                  playbackRoot.setFocusable(true);playbackRoot.setFocusableInTouchMode(true);
+                  playbackRoot.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  androidx.media3.ui.PlayerView video=new androidx.media3.ui.PlayerView(this);
+                  video.setUseController(false);
+                  video.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+                  video.setFocusable(false);video.setFocusableInTouchMode(false);video.setKeepScreenOn(true);
+                  playbackRoot.addView(video,new FrameLayout.LayoutParams(-1,-1));
+
+                  playerState=text("در حال آماده‌سازی پخش…",20,WHITE,true);
+                  playerState.setGravity(Gravity.CENTER);
+                  playbackRoot.addView(playerState,new FrameLayout.LayoutParams(-1,u(58),Gravity.CENTER));
+
+                  playerOverlay=new LinearLayout(this);
+                  playerOverlay.setOrientation(LinearLayout.VERTICAL);
+                  playerOverlay.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  playerOverlay.setPadding(u(42),u(16),u(42),u(24));
+                  playerOverlay.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x00000000,0xd9000000,0xff08080b},0));
+                  playbackRoot.addView(playerOverlay,new FrameLayout.LayoutParams(-1,u(205),Gravity.BOTTOM));
+
+                  TextView tag=text("POOYAN TV",14,0xffff6273,true);
+                  playerOverlay.addView(tag,new LinearLayout.LayoutParams(-1,u(25)));
+                  playerTitle=text(NAMES[i],29,WHITE,true);playerTitle.setSingleLine(true);
+                  playerOverlay.addView(playerTitle,new LinearLayout.LayoutParams(-1,u(38)));
+                  playerSeek=new SeekBar(this);
+                  playerSeek.setMax(10000);playerSeek.setPadding(u(4),0,u(4),0);
+                  playerSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));
+                  playerSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(WHITE));
+                  playerSeek.setSecondaryProgressTintList(android.content.res.ColorStateList.valueOf(0xff777780));
+                  playerSeek.setContentDescription("نوار زمان فیلم");
+                  playerOverlay.addView(playerSeek,new LinearLayout.LayoutParams(-1,u(34)));
+                  playerTime=text("00:00  /  00:00",15,MUTED,true);playerTime.setTextDirection(View.TEXT_DIRECTION_LTR);playerTime.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+                  playerOverlay.addView(playerTime,new LinearLayout.LayoutParams(-1,u(25)));
+
+                  LinearLayout buttons=new LinearLayout(this);buttons.setOrientation(LinearLayout.HORIZONTAL);buttons.setGravity(Gravity.CENTER_VERTICAL|Gravity.RIGHT);
+                  playerOverlay.addView(buttons,new LinearLayout.LayoutParams(-1,u(53)));
+                  addPlayerButton(buttons,"بازگشت",116,()->exitPlayer());
+                  addPlayerButton(buttons,"صدا",100,()->chooseTrack(androidx.media3.common.C.TRACK_TYPE_AUDIO));
+                  addPlayerButton(buttons,"زیرنویس",112,()->chooseTrack(androidx.media3.common.C.TRACK_TYPE_TEXT));
+                  addPlayerButton(buttons,"+۱۰ ثانیه",126,()->seekBy(10000));
+                  playerToggle=addPlayerButton(buttons,"Ⅱ  مکث",146,()->togglePlayback());
+                  addPlayerButton(buttons,"−۱۰ ثانیه",126,()->seekBy(-10000));
+
+                  playerSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                      @Override public void onStartTrackingTouch(SeekBar s){userSeeking=true;playbackHandler.removeCallbacks(hideControls);}
+                      @Override public void onStopTrackingTouch(SeekBar s){userSeeking=false;applySeek(s.getProgress());showPlayerControls(false);}
+                      @Override public void onProgressChanged(SeekBar s,int value,boolean fromUser){if(fromUser){if(!userSeeking)applySeek(value);else if(player!=null&&player.getDuration()>0)playerTime.setText(clock(player.getDuration()*value/10000L)+"  /  "+clock(player.getDuration()));showPlayerControls(false);}}
+                  });
+                  setContentView(playbackRoot);
+                  final String streamUrl=api.streamUrl(mediaIds[i]);
+                  androidx.media3.datasource.DefaultHttpDataSource.Factory http=new androidx.media3.datasource.DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(false).setConnectTimeoutMs(12000).setReadTimeoutMs(30000);
+                  androidx.media3.datasource.ResolvingDataSource.Factory resolving=new androidx.media3.datasource.ResolvingDataSource.Factory(http,spec->{
+                      if(!streamUrl.equals(spec.uri.toString()))throw new java.io.IOException("Unexpected media URI");
+                      java.util.Map<String,String> headers=new java.util.HashMap<>(spec.httpRequestHeaders);
+                      headers.put("Authorization","Bearer "+api.access());
+                      return spec.withRequestHeaders(headers);
+                  });
+                  player=new androidx.media3.exoplayer.ExoPlayer.Builder(this).setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(resolving)).build();
+                  player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true);
+                  video.setPlayer(player);
+                  androidx.media3.common.MediaItem media=new androidx.media3.common.MediaItem.Builder().setUri(Uri.parse(streamUrl)).build();
+                  player.setMediaItem(media);
+                  player.addListener(new androidx.media3.common.Player.Listener(){
+                      @Override public void onPlaybackStateChanged(int state){
+                          if(generation!=playbackGeneration||player==null)return;
+                          if(state==androidx.media3.common.Player.STATE_BUFFERING){playerState.setText("در حال بارگذاری…");playerState.setVisibility(View.VISIBLE);}
+                          else if(state==androidx.media3.common.Player.STATE_ENDED){
+                              progress.remove(playing);persist();
+                              playerState.setText("پایان پخش");playerState.setVisibility(View.VISIBLE);showPlayerControls(true);
+                          }else playerState.setVisibility(View.GONE);
+                          updatePlayerUi();
+                      }
+                      @Override public void onIsPlayingChanged(boolean active){
+                          if(generation!=playbackGeneration)return;
+                          updatePlayerUi();if(active)scheduleHide();else if(playingNow)showPlayerControls(false);
+                      }
+                      @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
+                          if(generation!=playbackGeneration)return;
+                          String message="خطا در پخش ویدیو؛ اتصال سرور را بررسی کنید.";
+                          Throwable cause=error;
+                          while(cause!=null){
+                              if(cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException){
+                                  int status=((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)cause).responseCode;
+                                  if(status==403)message="سهمیه، اعتبار یا دسترسی پخش کافی نیست.";
+                                  else if(status==429)message="ظرفیت پخش هم‌زمان تکمیل است.";
+                                  else if(status==401)message="نشست معتبر نیست؛ دوباره وارد شوید.";
+                                  break;
+                              }
+                              if(cause instanceof OnlineApi.HttpFailure){message=friendly(cause);break;}
+                              cause=cause.getCause();
+                          }
+                          playerState.setText(message);playerState.setVisibility(View.VISIBLE);showPlayerControls(true);
+                      }
+                  });
+                  if(progress.containsKey(i))player.seekTo(progress.get(i));
+                  player.prepare();player.setPlayWhenReady(true);
+                  showPlayerControls(true);
+                  playbackHandler.removeCallbacks(playbackTick);playbackHandler.post(playbackTick);
+              }
+              private TextView addPlayerButton(LinearLayout row,String title,int width,Runnable action){
+                  TextView t=button(title,0x55282830,()->{action.run();if(playingNow)showPlayerControls(false);});
+                  t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(17));
+                  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(u(width),u(47));p.setMargins(u(5),0,u(5),0);row.addView(t,p);
+                  return t;
+              }
+              private String clock(long millis){
+                  long secs=Math.max(0,millis/1000);
+                  return secs>=3600?String.format(java.util.Locale.US,"%d:%02d:%02d",secs/3600,(secs/60)%60,secs%60):String.format(java.util.Locale.US,"%02d:%02d",secs/60,secs%60);
+              }
+              private void updatePlayerUi(){
+                  if(player==null||playerSeek==null)return;
+                  long duration=player.getDuration(),position=Math.max(0,player.getCurrentPosition());
+                  if(duration>0&&!userSeeking){
+                      playerSeek.setProgress((int)Math.min(10000L,position*10000L/duration));
+                      playerSeek.setSecondaryProgress((int)Math.min(10000L,Math.max(0,player.getBufferedPosition())*10000L/duration));
+                      playerTime.setText(clock(position)+"  /  "+clock(duration)+"     •     −"+clock(Math.max(0,duration-position)));
+                  }
+                  playerToggle.setText(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED?"↻ پخش مجدد":player.isPlaying()?"Ⅱ  مکث":"▶  پخش");
+              }
+              private void applySeek(int fraction){if(player!=null&&player.getDuration()>0)player.seekTo(player.getDuration()*fraction/10000L);}
+              private void seekBy(long delta){
+                  if(player!=null&&player.getDuration()>0){player.seekTo(Math.max(0,Math.min(player.getDuration(),player.getCurrentPosition()+delta)));updatePlayerUi();}
+              }
+              private void togglePlayback(){
+                  if(player==null)return;
+                  if(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED){player.seekTo(0);player.play();}
+                  else if(player.isPlaying()||player.getPlayWhenReady())player.pause();else player.play();
+                  updatePlayerUi();
+              }
+              private void showPlayerControls(boolean focusPlay){
+                  if(!playingNow||playerOverlay==null)return;
+                  controlsVisible=true;playerOverlay.setVisibility(View.VISIBLE);
+                  if(focusPlay&&playerToggle!=null)playerToggle.requestFocus();
+                  scheduleHide();
+              }
+              private void scheduleHide(){
+                  playbackHandler.removeCallbacks(hideControls);
+                  if(player!=null&&player.isPlaying()&&!userSeeking)playbackHandler.postDelayed(hideControls,4000);
+              }
+              private void hidePlayerControls(){
+                  if(playerOverlay==null)return;
+                  controlsVisible=false;playerOverlay.setVisibility(View.GONE);
+                  if(playbackRoot!=null)playbackRoot.requestFocus();
+              }
+              private void chooseTrack(int type){
+                  if(player==null)return;
+                  playbackHandler.removeCallbacks(hideControls);
+                  ArrayList<String> labels=new ArrayList<>();
+                  ArrayList<androidx.media3.common.TrackSelectionOverride> overrides=new ArrayList<>();
+                  labels.add(type==androidx.media3.common.C.TRACK_TYPE_TEXT?"خاموش":"خودکار");overrides.add(null);
+                  int selected=0;
+                  for(androidx.media3.common.Tracks.Group group:player.getCurrentTracks().getGroups()){
+                      if(group.getType()!=type)continue;
+                      for(int n=0;n<group.length;n++){
+                          if(!group.isTrackSupported(n))continue;
+                          androidx.media3.common.Format format=group.getTrackFormat(n);
+                          String name=format.label!=null?format.label:format.language!=null?format.language:(type==androidx.media3.common.C.TRACK_TYPE_TEXT?"زیرنویس":"صدا")+" "+labels.size();
+                          labels.add(name);overrides.add(new androidx.media3.common.TrackSelectionOverride(group.getMediaTrackGroup(),n));
+                          if(group.isTrackSelected(n))selected=labels.size()-1;
+                      }
+                  }
+                  AlertDialog d=new AlertDialog.Builder(this).setTitle(type==androidx.media3.common.C.TRACK_TYPE_TEXT?"انتخاب زیرنویس":"انتخاب صدا")
+                      .setSingleChoiceItems(labels.toArray(new String[0]),selected,(dialog,index)->{
+                          if(player!=null){
+                              androidx.media3.common.TrackSelectionParameters.Builder params=player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(type);
+                              params.setTrackTypeDisabled(type,index==0&&type==androidx.media3.common.C.TRACK_TYPE_TEXT);
+                              if(index>0)params.setOverrideForType(overrides.get(index));
+                              player.setTrackSelectionParameters(params.build());
+                          }
+                          dialog.dismiss();
+                      }).setNegativeButton("بستن",null).create();
+                  d.setOnDismissListener(dialog->showPlayerControls(true));d.show();
+              }
+              @Override public boolean dispatchKeyEvent(KeyEvent e){
+                  if(!playingNow||player==null)return super.dispatchKeyEvent(e);
+                  int key=e.getKeyCode();
+                  if(e.getAction()==KeyEvent.ACTION_DOWN){
+                      if(key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_MEDIA_PLAY||key==KeyEvent.KEYCODE_MEDIA_PAUSE){
+                          if(key==KeyEvent.KEYCODE_MEDIA_PLAY)player.play();else if(key==KeyEvent.KEYCODE_MEDIA_PAUSE)player.pause();else togglePlayback();showPlayerControls(true);return true;
+                      }
+                      if(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD||key==KeyEvent.KEYCODE_MEDIA_REWIND){seekBy(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD?10000:-10000);showPlayerControls(true);return true;}
+                      if(!controlsVisible){
+                          if(key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT){seekBy(key==KeyEvent.KEYCODE_DPAD_RIGHT?10000:-10000);showPlayerControls(true);return true;}
+                          if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){showPlayerControls(true);return true;}
+                      }else if(key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN||key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER)scheduleHide();
+                  }
+                  return super.dispatchKeyEvent(e);
+              }
+              private void savePlayback(){
+                  if(player==null)return;
+                  long pos=player.getCurrentPosition(),duration=player.getDuration();
+                  if(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED||(duration>0&&pos>=duration-700))progress.remove(playing);
+                  else if(pos>0&&pos<=Integer.MAX_VALUE)progress.put(playing,(int)pos);
+                  persist();
+              }
+              private void stopPlaybackEngine(){
+                  ++playbackGeneration;
+                  playbackHandler.removeCallbacks(playbackTick);playbackHandler.removeCallbacks(hideControls);
+                  if(player!=null){savePlayback();player.release();player=null;}
+              }
+              private void exitPlayer(){stopPlaybackEngine();playingNow=false;home();}
+              @Override public void onBackPressed(){if(loginVisible){super.onBackPressed();}else if(playingNow){exitPlayer();}else if(!page.equals("home")){page="home";render();nav.get("home").requestFocus();}else super.onBackPressed();}
+              @Override protected void onPause(){super.onPause();if(playingNow&&player!=null){savePlayback();player.pause();}}
+              @Override protected void onStop(){super.onStop();stopPairing();}
+              @Override protected void onRestart(){super.onRestart();if(loginVisible&&!loginBusy)startPairing();}
+              @Override protected void onDestroy(){stopPlaybackEngine();stopPairing();network.shutdownNow();super.onDestroy();}
+              private static final class Art extends View {
+                  final int index; final Paint paint=new Paint(3);
+                  final int[][] palette={{0xff273849,0xffc07958,0xff161e2a},{0xff203d47,0xff9fa9a2,0xff14292b},{0xff51342f,0xffdda366,0xff342528},{0xff1a4165,0xffa4c4d5,0xff263c55},{0xff72533c,0xffd5b67e,0xff493127},{0xff131e36,0xff566b9c,0xff101521},{0xff143d51,0xff74a6b0,0xff102733},{0xff4c3434,0xffde9d63,0xff2e2429},{0xff3f5947,0xffc5b07b,0xff2b3b37},{0xff263947,0xffacb9ca,0xff253444}};
+                  Art(Context c,int i){super(c);index=i;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+                  @Override protected void onDraw(Canvas c){
+                      super.onDraw(c);float w=getWidth(),h=getHeight();int[] p=palette[index%palette.length];
+                      paint.setShader(new LinearGradient(0,0,w*.15f,h,new int[]{p[0],p[1],p[2]},new float[]{0,.58f,1},Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,paint);paint.setShader(null);
+                      paint.setColor(0x32fff0c8);c.drawCircle(w*.29f,h*.28f,h*.16f,paint);
+                      Random r=new Random(91+index);
+                      for(int layer=0;layer<3;layer++){
+                          Path a=new Path();a.moveTo(0,h);a.lineTo(0,h*(.45f+layer*.15f));for(int j=0;j<=12;j++){float x=w*j/12f;float y=h*(.39f+layer*.15f+r.nextFloat()*.19f);a.lineTo(x,y);}a.lineTo(w,h);a.close();
+                          paint.setColor(layer==0?0x66485460:layer==1?0xaa26313a:0xe5121923);c.drawPath(a,paint);
+                      }
+                      if(index==0||index==5||index==7){for(int j=0;j<20;j++){float x=w*j/20f;float bh=h*(.06f+r.nextFloat()*.20f);paint.setColor(0xff17212c);c.drawRect(x,h*.83f-bh,x+w*.043f,h*.84f,paint);paint.setColor(0x99ecae70);for(int k=0;k<3;k++)c.drawRect(x+w*.011f,h*.83f-bh+k*h*.033f,x+w*.018f,h*.83f-bh+k*h*.033f+h*.014f,paint);}}
+                      else {paint.setColor(0xff19232b);Path road=new Path();road.moveTo(w*.37f,h*.63f);road.lineTo(w*.43f,h*.63f);road.lineTo(w*.77f,h);road.lineTo(w*.15f,h);road.close();c.drawPath(road,paint);paint.setColor(0x99d1bd85);paint.setStrokeWidth(Math.max(1,h*.009f));c.drawLine(w*.4f,h*.68f,w*.46f,h*.94f,paint);}
+                      paint.setColor(0xff171c24);float cx=w*.22f,cy=h*.66f,sz=h*.13f;c.drawCircle(cx,cy-sz*.9f,sz*.34f,paint);c.drawRoundRect(cx-sz*.5f,cy-sz*.55f,cx+sz*.5f,cy+sz*1.1f,sz*.36f,sz*.36f,paint);
+                      paint.setShader(new LinearGradient(0,0,0,h,new int[]{0x00000000,0x00000000,0x95000000},null,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,paint);paint.setShader(null);
+                  }
+              }
+          }
+          EOF
+          cat > src/com/pooyan/tv/demo2/OnlineApi.java <<'EOF'
+          package com.pooyan.tv.demo2;
+          
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.security.keystore.KeyGenParameterSpec;
+          import android.security.keystore.KeyProperties;
+          import android.util.Base64;
+          import org.json.JSONObject;
+          import org.json.JSONArray;
+          import java.io.*;
+          import java.net.*;
+          import java.nio.charset.StandardCharsets;
+          import java.security.KeyStore;
+          import java.security.MessageDigest;
+          import java.util.UUID;
+          import javax.crypto.*;
+          import javax.crypto.spec.GCMParameterSpec;
+          
+          /** v0.2 REST contract. Never store passwords or QR secrets. */
+          final class OnlineApi {
+              static final class HttpFailure extends IOException {
+                  final int status;
+                  HttpFailure(int status){super("HTTP "+status);this.status=status;}
+              }
+              private final SharedPreferences prefs;
+              private static final String KEY="pooyan_tv2_session_aes_v1";
+              private String base,device,access="",refresh="";
+              private long expires=0;
+              OnlineApi(Context context){
+                  prefs=context.getSharedPreferences("online_session",Context.MODE_PRIVATE);
+                  base=prefs.getString("base","");
+                  device=prefs.getString("device","");
+                  if(device.isEmpty()){device=UUID.randomUUID().toString();prefs.edit().putString("device",device).commit();}
+                  refresh=readRefresh();
+              }
+              static String validateBase(String raw)throws IOException{
+                  try{
+                      URI u=new URI(raw.trim());
+                      if(!"https".equalsIgnoreCase(u.getScheme())||u.getHost()==null||u.getUserInfo()!=null||u.getQuery()!=null||u.getFragment()!=null||(u.getPath()!=null&&!u.getPath().isEmpty()&&!"/".equals(u.getPath())))throw new IOException("HTTPS origin required");
+                      if(u.getPort()==0||u.getPort()>65535)throw new IOException("Port");
+                      return new URI("https",null,u.getHost(),u.getPort(),null,null,null).toASCIIString();
+                  }catch(URISyntaxException e){throw new IOException("Invalid origin");}
+              }
+              synchronized String base(){return base;}
+              synchronized boolean configured(){return !base.isEmpty();}
+              synchronized boolean hasSavedSession(){return !refresh.isEmpty();}
+              synchronized void configure(String origin){logout();base=origin;prefs.edit().putString("base",origin).commit();}
+              synchronized String scope(long id)throws Exception{
+                  byte[] digest=MessageDigest.getInstance("SHA-256").digest((base+"|"+id).getBytes(StandardCharsets.UTF_8));
+                  return Base64.encodeToString(digest,Base64.NO_WRAP|Base64.URL_SAFE|Base64.NO_PADDING);
+              }
+              private javax.crypto.SecretKey key()throws Exception{
+                  KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+                  java.security.Key existing=ks.getKey(KEY,null);
+                  if(existing instanceof javax.crypto.SecretKey)return (javax.crypto.SecretKey)existing;
+                  KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+                  g.init(new KeyGenParameterSpec.Builder(KEY,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
+                  return g.generateKey();
+              }
+              private String readRefresh(){
+                  try{
+                      String encoded=prefs.getString("refresh","");
+                      if(encoded.isEmpty())return "";
+                      byte[] data=Base64.decode(encoded,Base64.NO_WRAP);
+                      if(data.length<29)throw new IOException("session");
+                      Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+                      c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,data,0,12));
+                      c.updateAAD(base.getBytes(StandardCharsets.UTF_8));
+                      return new String(c.doFinal(data,12,data.length-12),StandardCharsets.UTF_8);
+                  }catch(Exception e){prefs.edit().remove("refresh").commit();return "";}
+              }
+              private void saveRefresh(String token)throws IOException{
+                  try{
+                      Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());c.updateAAD(base.getBytes(StandardCharsets.UTF_8));
+                      byte[] iv=c.getIV(),ct=c.doFinal(token.getBytes(StandardCharsets.UTF_8));
+                      if(iv.length!=12)throw new IOException("IV");
+                      byte[] packed=new byte[iv.length+ct.length];System.arraycopy(iv,0,packed,0,iv.length);System.arraycopy(ct,0,packed,iv.length,ct.length);
+                      if(!prefs.edit().putString("refresh",Base64.encodeToString(packed,Base64.NO_WRAP)).commit())throw new IOException("Session write");
+                  }catch(Exception e){throw new IOException("Secure session storage unavailable",e);}
+              }
+              private void clear(){access="";refresh="";expires=0;prefs.edit().remove("refresh").commit();}
+              private static JSONObject obj(String... args)throws IOException{
+                  JSONObject j=new JSONObject();try{for(int i=0;i<args.length;i+=2)j.put(args[i],args[i+1]);return j;}catch(org.json.JSONException e){throw new IOException("JSON");}
+              }
+              private static final class Response{
+                  final int status;final String body;
+                  Response(int status,String body){this.status=status;this.body=body;}
+                  JSONObject object()throws IOException{try{return new JSONObject(body);}catch(Exception e){throw new IOException("Unexpected response");}}
+              }
+              private Response request(String path,JSONObject body,String bearer)throws IOException{
+                  if(base.isEmpty())throw new IOException("Server not configured");
+                  HttpURLConnection conn=(HttpURLConnection)new URL(base+"/v1/"+path).openConnection();
+                  try{
+                      conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(20000);
+                      conn.setRequestProperty("Accept","application/json");
+                      if(!bearer.isEmpty())conn.setRequestProperty("Authorization","Bearer "+bearer);
+                      if(body!=null){conn.setRequestMethod("POST");conn.setDoOutput(true);conn.setRequestProperty("Content-Type","application/json");byte[] b=body.toString().getBytes(StandardCharsets.UTF_8);conn.setFixedLengthStreamingMode(b.length);try(OutputStream out=conn.getOutputStream()){out.write(b);}}
+                      int status=conn.getResponseCode();
+                      if(status<200||status>=300)throw new HttpFailure(status);
+                      if(status==204)return new Response(status,"");
+                      try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                          byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){if(out.size()+n>16*1024*1024)throw new IOException("Catalogue exceeds preview limit");out.write(buf,0,n);}
+                          return new Response(status,new String(out.toByteArray(),StandardCharsets.UTF_8));
+                      }
+                  }finally{conn.disconnect();}
+              }
+              synchronized void accept(JSONObject session)throws IOException{
+                  try{
+                      String a=session.getString("Access"),r=session.getString("Refresh");int ttl=session.getInt("ExpiresIn");
+                      if(a.isEmpty()||r.isEmpty()||ttl<=0)throw new IOException("Invalid session");
+                      saveRefresh(r);refresh=r;access=a;expires=android.os.SystemClock.elapsedRealtime()+ttl*1000L;
+                  }catch(org.json.JSONException e){throw new IOException("Invalid session",e);}
+              }
+              synchronized void login(String user,String password)throws IOException{accept(request("login",obj("Username",user,"Password",password,"Device",device),"").object());}
+              synchronized String access()throws IOException{
+                  if(!access.isEmpty()&&android.os.SystemClock.elapsedRealtime()+30000<expires)return access;
+                  if(refresh.isEmpty())throw new HttpFailure(401);
+                  try{accept(request("refresh",obj("Refresh",refresh),"").object());return access;}
+                  catch(HttpFailure e){if(e.status==401||e.status==403)clear();throw e;}
+              }
+              private Response authorized(String path,JSONObject body)throws IOException{
+                  try{return request(path,body,access());}
+                  catch(HttpFailure e){if(e.status!=401)throw e;expires=0;return request(path,body,access());}
+              }
+              synchronized JSONObject me()throws IOException{return authorized("me",null).object();}
+              synchronized JSONArray catalogue()throws IOException{
+                  try{return new JSONArray(authorized("catalogue",null).body);}catch(org.json.JSONException e){throw new IOException("Invalid catalogue",e);}
+              }
+              synchronized JSONObject startPair()throws IOException{return request("qr/start",obj("Device",device),"").object();}
+              synchronized JSONObject pollPair(String code,String secret)throws IOException{
+                  Response r=request("qr/poll",obj("Code",code,"Secret",secret),"");return r.status==202?null:r.object();
+              }
+              synchronized String streamUrl(long id){return base+"/v1/stream?id="+id;}
+              synchronized void logout(){
+                  try{if(!refresh.isEmpty())authorized("logout",obj());}catch(Exception ignored){}finally{clear();}
+              }
+          }
+          EOF
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          for name,w,h in [('icon',144,144),('banner',320,180)]:
+              im=Image.new('RGB',(w,h),'#100e15')
+              d=ImageDraw.Draw(im)
+              x=w//2; y=int(h*.4)
+              d.rounded_rectangle((x-32,y-23,x+32,y+23),radius=10,fill='#e51b32')
+              d.polygon([(x-9,y-14),(x-9,y+14),(x+18,y)],fill='white')
+              f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',int(h*.12))
+              d.text((x,int(h*.77)),'Pooyan TV 2',font=f,anchor='mm',fill='white')
+              im.save('res/drawable/'+name+'.png')
+          PY
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'PooyanTV2'
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.9.3' }
+          android {
+              namespace 'com.pooyan.tv.demo2'
+              compileSdk 36
+              defaultConfig {
+                  applicationId 'com.pooyan.tv.online'
+                  minSdk 23
+                  targetSdk 32
+                  versionCode 5
+                  versionName '2.0-online-preview5'
+              }
+              sourceSets {
+                  main {
+                      manifest.srcFile 'AndroidManifest.xml'
+                      java.srcDirs = ['src']
+                      res.srcDirs = ['res']
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.5.1'
+              implementation 'androidx.media3:media3-ui:1.5.1'
+          }
+          EOF
+      - name: Compile and sign Android TV APK
+        run: |
+          set -eu
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          gradle --no-daemon assembleDebug
+          cp "$(find build/outputs/apk/debug -name '*.apk' -print -quit)" dist/PooyanTV2-Online-Preview5.apk
+          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Online-Preview5.apk
+          "$sdk/aapt2" dump badging dist/PooyanTV2-Online-Preview5.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PooyanTV2-Online-Preview5
+          path: dist/PooyanTV2-Online-Preview5.apk
+          if-no-files-found: error
+          retention-days: 7
