@@ -1,0 +1,316 @@
+name: Build signed Pooyan TV release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version, e.g. 1.0.4'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: pooyan-production-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: aravindbuilds/TelegramVideoTV
+          ref: v1.4
+          persist-credentials: false
+      - name: Check release configuration
+        env:
+          VERSION: ${{ inputs.version }}
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          KEYSTORE_B64: ${{ secrets.POOYAN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.POOYAN_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.POOYAN_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.POOYAN_KEY_ALIAS }}
+        run: |
+          set -eu
+          [[ "$VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "Use a numeric major.minor.patch version"; exit 1; }
+          for var in API_ID API_HASH KEYSTORE_B64 STORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            [[ -n "${!var}" ]] || { echo "Missing required secret: $var"; exit 1; }
+          done
+          [[ "$API_ID" =~ ^[1-9][0-9]*$ && "$API_HASH" =~ ^[0-9a-fA-F]{32}$ ]] || { echo "Invalid Telegram application API credentials"; exit 1; }
+          [[ "$API_ID" != 94575 ]] || { echo "Demo API cannot be used for a public release"; exit 1; }
+          echo "POOYAN_VERSION=$VERSION" >> "$GITHUB_ENV"
+          IFS=. read -r major minor patch <<< "$VERSION"
+          code=$(( 10#$major * 1000000 + 10#$minor * 1000 + 10#$patch ))
+          [[ "$code" -gt 3 ]] || { echo "Version code must exceed preview builds"; exit 1; }
+          echo "POOYAN_VERSION_CODE=$code" >> "$GITHUB_ENV"
+      - name: Apply Pooyan TV changes
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = cef5a6cc91670123c809df23f1fd02e0c16bcd03
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          base = 'app/src/main/'
+          kt = base + 'java/com/tgtv/videotv/'
+          def patch(path, sha, changes):
+              p = Path(path)
+              raw = p.read_bytes()
+              actual = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw).hexdigest()
+              assert actual == sha, (path, actual)
+              s = raw.decode('utf-8')
+              for old, new, n in changes:
+                  assert s.count(old) == n, (path, old, s.count(old))
+                  s = s.replace(old, new)
+              p.write_bytes(s.encode('utf-8'))
+          patch('app/build.gradle.kts', 'b4503cbbfcda6e45a49d6fcf4b5fd04d58393655', [
+              ('applicationId = "com.tgtv.videotv"', 'applicationId = "com.pooyan.tv"', 1),
+              ('versionName = "1.4"', 'versionName = "1.0.0-preview3-test"', 1),
+              ('versionCode = 11', 'versionCode = 3', 1),
+              ('rootProject.projectDir.parentFile?.resolve("tgtv-secrets.properties"),', '// No implicit credentials from another app.', 1),
+          ])
+          patch(base+'AndroidManifest.xml', '142bb3b49a49a1adf78e3da79c386ab787d579ff', [
+              ('android:name=".IconCrt"', 'android:name="com.tgtv.videotv.IconCrt"', 1),
+              ('android:name=".IconNoir"', 'android:name="com.tgtv.videotv.IconNoir"', 1),
+              ('android:name=".IconCyberpunk"', 'android:name="com.tgtv.videotv.IconCyberpunk"', 1),
+          ])
+          patch(base+'res/values/strings.xml', '255d3fceacfa38f5015ca130b09ececa778f0d25', [
+              ('<string name="app_name">TGTV</string>', '<string name="app_name">Pooyan TV</string>', 1),
+          ])
+          patch(kt+'ui/MainBrowseFragment.kt', 'f85edbb4e602f4d1950af5c55ed85d83cf431633', [
+              ('title = "TGTV"', 'title = "POOYAN TV"', 1),
+              ('view.findViewsWithText(found, "TGTV", View.FIND_VIEWS_WITH_TEXT)', 'view.findViewsWithText(found, "POOYAN TV", View.FIND_VIEWS_WITH_TEXT)', 1),
+              ('ComponentName(pkg, pkg + alias)', 'ComponentName(pkg, "com.tgtv.videotv" + alias)', 1),
+              ('"Search videos", "All chats, channels and groups"', '"جست‌وجوی ویدئو", "در گفتگوها، کانال‌ها و گروه‌ها"', 1),
+              ('"Refresh", "Reload chats and videos"', '"به‌روزرسانی", "بارگذاری دوباره ویدئوها"', 1),
+              ('"Sort & view", "Newest • Cards"', '"مرتب‌سازی و نمایش", "جدیدترین • کارت‌ها"', 1),
+              ('"Add chats", "Pin chats or groups to the library"', '"افزودن کانال‌ها", "انتخاب گفتگوهای کتابخانه"', 1),
+              ('"Sync across devices", "On — continue on any device"', '"همگام‌سازی", "ادامه تماشا در دستگاه‌های دیگر"', 1),
+              ('"Subtitles", "On/off, languages and size"', '"زیرنویس", "زبان، اندازه و فعال‌سازی"', 1),
+              ('"TMDB metadata", "Real titles, years and ratings on the cards"', '"اطلاعات فیلم", "عنوان، سال و امتیاز از TMDB"', 1),
+              ('"App icon", "CRT"', '"آیکون برنامه", "CRT"', 1),
+              ('"Pair via phone", "Scan a QR with Telegram"', '"اتصال با گوشی", "اسکن QR با تلگرام"', 1),
+              ('"Sign out", "Forget this session and start over"', '"خروج از حساب", "پایان نشست فعلی"', 1),
+              ('.setTitle("Sort & view")', '.setTitle("مرتب‌سازی و نمایش")', 1),
+              ('.setTitle("Library chats")', '.setTitle("کانال‌های کتابخانه")', 1),
+              ('.setTitle("Search all of Telegram")', '.setTitle("جست‌وجو در تلگرام")', 1),
+              ('HeaderItem("Settings")', 'HeaderItem("تنظیمات")', 1),
+              ('"My List"', '"فهرست من"', 3),
+              ('row.headerItem.name == "Continue Watching"', 'row.headerItem.name == "ادامه تماشا"', 1),
+              ('VideoRow(-3L, "Continue Watching",', 'VideoRow(-3L, "ادامه تماشا",', 1),
+          ])
+          patch(kt+'setup/PhoneSetupActivity.kt', '611d3433ee5c4a06903a4ff3cf9aed911de03092', [
+              ('val token = ByteArray(5).also', 'val token = ByteArray(16).also', 1),
+          ])
+          Path(base+'assets/UPSTREAM_LICENSE.txt').write_bytes(Path('LICENSE').read_bytes())
+          # Preview 2: preserve app credentials across sign-out, default to QR
+          login = Path(kt+'ui/LoginActivity.kt')
+          s = login.read_text()
+          def change(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          change('if (Credentials.bakedApiPresent()) {\n                mode = Mode.QR', 'if (Credentials.hasApi(this)) {\n                mode = Mode.QR')
+          change('                enterMode(Mode.QR)\n            }\n        }', '                enterMode(Mode.QR)\n            }\n        }')
+          change('        continueButton.setOnClickListener { onSubmit() }', '''        continueButton.setOnClickListener { onSubmit() }
+                  if (savedInstanceState == null && Credentials.hasApi(this) &&
+                      Credentials.loginMode(this) != Credentials.MODE_BOT) {
+                      mode = Mode.QR
+                      onSubmit()
+                  }''')
+          change('''                "Enter your API ID + API Hash (my.telegram.org/apps).\\n" +
+                              "Then scan the code with your phone's Telegram app\\n" +
+                              "(Settings > Devices > Link Desktop Device), on the same Wi-Fi." + pending'''.replace('\\\\n','\\n'), '''                "One-time setup: get your own API ID and API Hash at my.telegram.org/apps.\\n" +
+                              "Save once. Next sign-in opens the QR automatically." + pending'''.replace('\\\\n','\\n')) if False else None
+          s = s.replace('Enter your API ID + API Hash (my.telegram.org/apps).', 'One-time setup: enter your own API ID and API Hash (my.telegram.org/apps).')
+          s = s.replace('Save and show QR', 'Save once and show QR')
+          login.write_text(s)
+          creds = Path(kt+'td/Credentials.kt')
+          s = creds.read_text()
+          old = 'prefs(context).edit().clear().apply()'
+          assert s.count(old) == 1
+          s = s.replace(old, '''val id = apiId(context)
+                  val hash = apiHash(context)
+                  prefs(context).edit().clear().apply()
+                  if (id > 0 && !hash.isNullOrBlank()) {
+                      prefs(context).edit().putInt(KEY_API_ID, id).putString(KEY_API_HASH, hash).apply()
+                  }''')
+          creds.write_text(s)
+          layout = Path(base+'res/layout/activity_login.xml')
+          s = layout.read_text().replace('Sign in with Phone (QR)', 'Sign in with Telegram QR').replace('Scan a code with the Telegram app - no bot needed', 'Scan with Telegram • recommended').replace('Type these on my phone instead', 'Set up on my phone (trusted Wi-Fi only)')
+          layout.write_text(s)
+          # Go directly to QR authentication on first launch, without library timeout.
+          main = Path(kt+'ui/MainActivity.kt')
+          s = main.read_text()
+          s = s.replace('import android.os.Bundle', 'import android.os.Bundle\nimport android.content.Intent\nimport com.tgtv.videotv.td.Credentials')
+          old = '        super.onCreate(savedInstanceState)\n        setContentView(R.layout.activity_main)'
+          assert s.count(old) == 1
+          s = s.replace(old, '''        super.onCreate(savedInstanceState)
+                  if (savedInstanceState == null && Credentials.bakedApiPresent() &&
+                      Credentials.loginMode(this) == null) {
+                      startActivity(Intent(this, LoginActivity::class.java))
+                      finish()
+                      return
+                  }
+                  setContentView(R.layout.activity_main)''')
+          main.write_text(s)
+          # Never display local HTTP credential setup on the QR-only test path.
+          login = Path(kt+'ui/LoginActivity.kt')
+          s = login.read_text()
+          old = '        if (savedInstanceState == null && Credentials.hasApi(this) &&'
+          assert s.count(old) == 1
+          s = s.replace(old, '        if (Credentials.bakedApiPresent() && Credentials.hasApi(this) &&')
+          login.write_text(s)
+          # Restore only our own OTA channel. The upstream checkout is pinned.
+          import os, re
+          gradle = Path('app/build.gradle.kts')
+          s = gradle.read_text()
+          s = re.sub(r'versionName = "1\.0\.0-preview3-test"', 'versionName = "'+os.environ['POOYAN_VERSION']+'"', s, count=1)
+          s = re.sub(r'versionCode = 3\b', 'versionCode = '+os.environ['POOYAN_VERSION_CODE'], s, count=1)
+          assert 'versionName = "'+os.environ['POOYAN_VERSION']+'"' in s
+          assert 'versionCode = '+os.environ['POOYAN_VERSION_CODE'] in s
+          gradle.write_text(s)
+          updater = Path(kt+'ota/Updater.kt')
+          s = updater.read_text()
+          s = s.replace('aravindbuilds/TelegramVideoTV','PooyanGhorbani/TelegramVideoTV').replace('TGTV-AndroidTV','PooyanTV-AndroidTV')
+          # Never offer an unrelated release asset.
+          s = s.replace('if (!name.endsWith(".apk", ignoreCase = true)) continue','if (!name.matches(Regex("PooyanTV-v[0-9]+[.][0-9]+[.][0-9]+-v7a[.]apk"))) continue')
+          s = s.replace('if (url.isBlank()) return null','if (!url.startsWith("https://github.com/$REPO/releases/download/")) return null')
+          # Check exact app package, certificate and increasing version before handing off to Android.
+          old = '    fun install(context: Context, apk: File): InstallResult {'
+          assert s.count(old) == 1
+          s = s.replace(old, '''    @Suppress("DEPRECATION")
+              fun validUpdate(context: Context, apk: File): Boolean = runCatching {
+                  val pm = context.packageManager
+                  val flags = android.content.pm.PackageManager.GET_SIGNATURES
+                  val current = pm.getPackageInfo(context.packageName, flags)
+                  val candidate = pm.getPackageArchiveInfo(apk.absolutePath, flags) ?: return@runCatching false
+                  candidate.packageName == context.packageName &&
+                      androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(candidate) >
+                          androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(current) &&
+                      !current.signatures.isNullOrEmpty() &&
+                      current.signatures.toSet() == candidate.signatures?.toSet()
+              }.getOrDefault(false)
+
+              fun install(context: Context, apk: File): InstallResult {
+                  if (!validUpdate(context, apk)) {
+                      apk.delete()
+                      return InstallResult.FAILED
+                  }''')
+          # Guard against partially downloaded APKs and reject invalid archives.
+          old = '            dest\n        }.getOrNull()'
+          assert s.count(old) == 1
+          s = s.replace(old, '''            if (dest.length() != release.sizeBytes || !validUpdate(context, dest)) {
+                      dest.delete()
+                      return@runCatching null
+                  }
+                  dest
+              }.getOrNull()''')
+          updater.write_text(s)
+          manager=Path(kt+'ota/UpdateManager.kt')
+          s=manager.read_text().replace('f.length() == rel.sizeBytes','f.length() == rel.sizeBytes && Updater.validUpdate(context, f)')
+          manager.write_text(s)
+          frag=Path(kt+'ui/MainBrowseFragment.kt')
+          s=frag.read_text().replace('Install the newest TGTV in-app','Install the newest Pooyan TV in-app').replace('TGTV v','Pooyan TV v').replace('for TGTV, then try again','for Pooyan TV, then try again')
+          # Automatically download when the startup check finds a newer release;
+          # Android retains its normal installation confirmation.
+          old='UpdateManager.Phase.AVAILABLE -> showUpdateOffer(activity, st)'
+          assert s.count(old) == 1
+          s=s.replace(old,'UpdateManager.Phase.AVAILABLE -> UpdateManager.download(activity)')
+          frag.write_text(s)
+          # Put the brand on all launcher icon variants and TV banner.
+          PY
+      - name: Generate Pooyan launcher graphics
+        run: |
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          from pathlib import Path
+          import subprocess
+          res = Path('app/src/main/res')
+          fontpath = subprocess.check_output(['fc-match','-f','%{file}','DejaVu Sans:style=Bold'],text=True).strip()
+          def logo(w,h,background,foreground,wordmark=True,adaptive=False):
+              im=Image.new('RGBA',(w*3,h*3),background)
+              d=ImageDraw.Draw(im); W,H=im.size
+              x=W/2; y=H*(.42 if wordmark else .5)
+              scale=min(W,H); r=scale*.20
+              if not wordmark: r=scale*.23
+              d.rounded_rectangle((x-r*1.25,y-r,x+r*1.25,y+r),radius=r*.36,fill=foreground)
+              d.polygon([(x-r*.30,y-r*.56),(x-r*.30,y+r*.56),(x+r*.62,y)],fill='#101828')
+              if wordmark:
+                  font=ImageFont.truetype(fontpath,max(10,int(min(W*.14,H*.21))))
+                  d.text((x,H*.72),'POOYAN',font=font,fill='white',anchor='mm')
+                  if W/H>1.5:
+                      font2=ImageFont.truetype(fontpath,int(H*.12))
+                      d.text((x,H*.88),'TV',font=font2,fill=foreground,anchor='mm')
+              return im.resize((w,h),Image.Resampling.LANCZOS)
+          for p in res.glob('mipmap-*/ic_launcher*.png'):
+              with Image.open(p) as original: w,h=original.size
+              fore='ic_launcher_fore' in p.name
+              accent='#EF4444' if 'noir' not in p.name else '#E5E7EB'
+              if 'cyberpunk' in p.name: accent='#22D3EE'
+              logo(w,h,(0,0,0,0) if fore else '#101828',accent,wordmark=not fore,adaptive=fore).save(p)
+          banner=res/'drawable-nodpi/tv_banner.png'
+          logo(320,180,'#101828','#EF4444').save(banner)
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Verify Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          command -v sdkmanager
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      - name: Configure Pooyan TV application API
+        env:
+          APP_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          APP_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          set -eu
+          umask 077
+          printf 'api_id=%s\napi_hash=%s\n' "$APP_API_ID" "$APP_API_HASH" > secrets.properties
+      - name: Build unsigned release
+        run: gradle --no-daemon :app:assembleV7aRelease
+      - name: Sign release with persistent private key
+        env:
+          KEYSTORE_B64: ${{ secrets.POOYAN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.POOYAN_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.POOYAN_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.POOYAN_KEY_ALIAS }}
+        run: |
+          set -eu
+          umask 077
+          key="$RUNNER_TEMP/pooyan-signing.jks"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key"
+          mkdir -p dist
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -f -p 4 app/build/outputs/apk/v7a/release/app-v7a-release-unsigned.apk "$RUNNER_TEMP/pooyan-aligned.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "dist/PooyanTV-v$POOYAN_VERSION-v7a.apk" "$RUNNER_TEMP/pooyan-aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "dist/PooyanTV-v$POOYAN_VERSION-v7a.apk"
+          cp LICENSE dist/LICENSE.txt
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Clean local credentials
+        if: always()
+        run: rm -f secrets.properties "$RUNNER_TEMP/pooyan-signing.jks"
+      - name: Upload signed release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PooyanTV-v${{ inputs.version }}
+          path: dist/
+          if-no-files-found: error
+      - name: Publish new stable GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release create "v$POOYAN_VERSION" dist/*.apk dist/LICENSE.txt dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Pooyan TV v$POOYAN_VERSION" --notes "Signed Pooyan TV Android TV release." --latest
