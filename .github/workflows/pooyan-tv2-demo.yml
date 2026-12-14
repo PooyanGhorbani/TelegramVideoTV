@@ -23,7 +23,7 @@ jobs:
           set -eu
           mkdir -p src/com/pooyan/tv/demo2 res/raw res/drawable gen classes dex dist
           cat > AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pooyan.tv.demo2" android:versionCode="1" android:versionName="2.0-demo1">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pooyan.tv.demo2" android:versionCode="2" android:versionName="2.0-demo2">
            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="32"/>
            <uses-feature android:name="android.software.leanback" android:required="false"/>
            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
@@ -74,7 +74,7 @@ jobs:
                   scale=Math.min(getResources().getDisplayMetrics().widthPixels/1280f,getResources().getDisplayMetrics().heightPixels/720f);
                   for(String s:getPreferences(0).getStringSet("saved",new HashSet<String>()))try{saved.add(Integer.parseInt(s));}catch(Exception ignored){}
                   for(int i=0;i<NAMES.length;i++){int p=getPreferences(0).getInt("p"+i,0);if(p>0)progress.put(i,p);}
-                  home();
+                  if(getPreferences(0).getBoolean("demo_signed_in",false)) home(); else login();
               }
               private void persist(){
                   Set<String> s=new HashSet<>(); for(int i:saved)s.add(""+i);
@@ -89,7 +89,7 @@ jobs:
                   GradientDrawable d=new GradientDrawable(o,c);d.setCornerRadius(u(radius));return d;
               }
               private TextView text(String t,float size,int color,boolean bold){
-                  TextView v=new TextView(this);v.setText(t);v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(size));v.setTextColor(color);v.setIncludeFontPadding(false);v.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;
+                  TextView v=new TextView(this);v.setText(t);v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(size));v.setTextColor(color);v.setIncludeFontPadding(false);v.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);v.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;
               }
               private FrameLayout.LayoutParams fp(int w,int h,int g,int x,int y){
                   FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(w<0?w:u(w),h<0?h:u(h),g);p.leftMargin=u(x);p.topMargin=u(y);return p;
@@ -101,18 +101,88 @@ jobs:
               private TextView button(String title,int color,Runnable click){
                   TextView v=text(title,19,WHITE,true);v.setGravity(Gravity.CENTER);focus(v,color,8);v.setOnClickListener(w->click.run());return v;
               }
+              // Offline demonstration only. No real credentials or passwords are stored.
+              private boolean loginVisible=false;
+              private void login(){
+                  loginVisible=true;
+                  playingNow=false;
+                  FrameLayout screen=new FrameLayout(this);
+                  screen.setBackground(gradient(GradientDrawable.Orientation.TL_BR,new int[]{0xff241017,BG,0xff12141e},0));
+                  screen.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  LinearLayout panel=new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setPadding(u(38),u(28),u(38),u(28));
+                  panel.setBackground(shape(0xff171820,18,0xff38323c));
+                  FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(u(540),-2,Gravity.CENTER);
+                  screen.addView(panel,pp);
+                  TextView logo=text("Pooyan TV  2.0",33,WHITE,true);
+                  logo.setGravity(Gravity.CENTER);
+                  panel.addView(logo,new LinearLayout.LayoutParams(-1,u(52)));
+                  TextView title=text("ورود به حساب کاربری",23,WHITE,true);
+                  panel.addView(title,new LinearLayout.LayoutParams(-1,u(44)));
+                  TextView hint=text("نسخه آزمایشی آفلاین — حساب نمونه: demo / 123456",16,MUTED,false);
+                  hint.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+                  panel.addView(hint,new LinearLayout.LayoutParams(-1,u(45)));
+                  panel.addView(text("نام کاربری",16,WHITE,true),new LinearLayout.LayoutParams(-1,u(28)));
+                  EditText user=new EditText(this);
+                  user.setSingleLine(true);user.setTextColor(WHITE);user.setHintTextColor(MUTED);
+                  user.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(20));
+                  user.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_NORMAL);
+                  user.setTextDirection(View.TEXT_DIRECTION_LTR);user.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+                  user.setHint("demo");user.setPadding(u(15),0,u(15),0);user.setBackground(shape(0xff262730,8,0xff454650));
+                  panel.addView(user,new LinearLayout.LayoutParams(-1,u(52)));
+                  panel.addView(text("رمز عبور",16,WHITE,true),new LinearLayout.LayoutParams(-1,u(38)));
+                  EditText pass=new EditText(this);
+                  pass.setSingleLine(true);pass.setTextColor(WHITE);pass.setHintTextColor(MUTED);
+                  pass.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,u(20));
+                  pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  pass.setTextDirection(View.TEXT_DIRECTION_LTR);pass.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+                  pass.setHint("••••••");pass.setPadding(u(15),0,u(15),0);pass.setBackground(shape(0xff262730,8,0xff454650));
+                  panel.addView(pass,new LinearLayout.LayoutParams(-1,u(52)));
+                  TextView error=text("",15,0xffff7884,true);panel.addView(error,new LinearLayout.LayoutParams(-1,u(34)));
+                  Runnable submit=()->{
+                      if(!"demo".equals(user.getText().toString().trim())||!"123456".equals(pass.getText().toString())){
+                          pass.setText("");error.setText("نام کاربری یا رمز عبور نمونه اشتباه است.");pass.requestFocus();return;
+                      }
+                      android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+                      if(imm!=null)imm.hideSoftInputFromWindow(pass.getWindowToken(),0);
+                      pass.setText("");
+                      android.content.SharedPreferences prefs=getPreferences(0);
+                      android.content.SharedPreferences.Editor ed=prefs.edit().putBoolean("demo_signed_in",true);
+                      if(!prefs.contains("demo_started"))ed.putLong("demo_started",System.currentTimeMillis());
+                      ed.apply();
+                      page="home";home();
+                  };
+                  TextView enter=button("ورود",RED,submit);
+                  panel.addView(enter,new LinearLayout.LayoutParams(-1,u(54)));
+                  pass.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+                  pass.setOnEditorActionListener((v,a,event)->{if(a==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit.run();return true;}return false;});
+                  setContentView(screen);user.requestFocus();
+              }
+              private void account(){
+                  long start=getPreferences(0).getLong("demo_started",System.currentTimeMillis());
+                  long remaining=Math.max(0,30L-(System.currentTimeMillis()-start)/86400000L);
+                  new AlertDialog.Builder(this).setTitle("حساب کاربری من")
+                      .setMessage("نام کاربری: demo\nوضعیت: حساب آزمایشی آفلاین\nاعتبار نمونه: "+remaining+" روز\nسقف حجم نمونه: ۱۰۰ گیگابایت\nمصرف واقعی: هنوز به سرور متصل نیست\n\nدر نسخه آنلاین، زمان و حجم توسط پنل مدیریت تعیین می‌شوند.")
+                      .setPositiveButton("بستن",null)
+                      .setNegativeButton("خروج از حساب",(d,w)->{
+                          getPreferences(0).edit().remove("demo_signed_in").apply();
+                          page="home";login();
+                      }).show();
+              }
               private void home(){
+                  loginVisible=false;
                   playingNow=false;player=null;nav.clear();
                   root=new FrameLayout(this);root.setBackgroundColor(BG);
-                  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);root.addView(row,new FrameLayout.LayoutParams(-1,-1));
-                  rail=new LinearLayout(this);rail.setOrientation(LinearLayout.VERTICAL);rail.setPadding(u(12),u(22),u(12),u(16));rail.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff1a1318,0xff121014,0xff3d101b},0));
+                  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);root.addView(row,new FrameLayout.LayoutParams(-1,-1));
+                  rail=new LinearLayout(this);rail.setOrientation(LinearLayout.VERTICAL);rail.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);rail.setPadding(u(12),u(22),u(12),u(16));rail.setBackground(gradient(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff1a1318,0xff121014,0xff3d101b},0));
                   row.addView(rail,new LinearLayout.LayoutParams(u(160),-1));
                   TextView brand=text("▶",46,RED,true);brand.setGravity(Gravity.CENTER);rail.addView(brand,new LinearLayout.LayoutParams(-1,u(53)));
                   TextView logo=text("Pooyan TV",23,WHITE,true);logo.setGravity(Gravity.CENTER);rail.addView(logo,new LinearLayout.LayoutParams(-1,u(42)));
                   View gap=new View(this);rail.addView(gap,new LinearLayout.LayoutParams(-1,u(30)));
-                  nav("home","⌂   خانه");nav("search","⌕   جستجو");nav("movies","▤   فیلم‌ها");nav("series","▣   سریال‌ها");nav("saved","♡   فهرست من");nav("settings","⚙   تنظیمات");
+                  nav("home","خانه   ⌂");nav("search","جستجو   ⌕");nav("movies","فیلم‌ها   ▤");nav("series","سریال‌ها   ▣");nav("saved","فهرست من   ♡");nav("account","حساب من   ◉");nav("settings","تنظیمات   ⚙");
                   rail.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));
-                  TextView demo=text("DEMO  •  OFFLINE",11,MUTED,true);demo.setGravity(Gravity.CENTER);rail.addView(demo,new LinearLayout.LayoutParams(-1,u(24)));
+                  TextView demo=text("نسخه آزمایشی  •  آفلاین",11,MUTED,true);demo.setGravity(Gravity.CENTER);rail.addView(demo,new LinearLayout.LayoutParams(-1,u(24)));
                   scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);scroll.setClipToPadding(false);scroll.setFocusable(false);
                   row.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
                   body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(u(20),u(12),u(20),u(24));body.setClipChildren(false);body.setClipToPadding(false);scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
@@ -121,7 +191,7 @@ jobs:
               private void nav(String key,String label){
                   TextView v=text(label,18,WHITE,true);v.setPadding(u(8),0,u(12),0);v.setFocusable(true);v.setClickable(true);
                   v.setOnFocusChangeListener((w,f)->paintNav());
-                  v.setOnClickListener(w->{if(key.equals("search"))search();else if(key.equals("settings"))settings();else {page=key;render();}});
+                  v.setOnClickListener(w->{if(key.equals("search"))search();else if(key.equals("settings"))settings();else if(key.equals("account"))account();else {page=key;render();}});
                   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,u(46));p.bottomMargin=u(8);rail.addView(v,p);nav.put(key,v);
               }
               private void paintNav(){for(Map.Entry<String,TextView> e:nav.entrySet()){boolean f=e.getValue().hasFocus(), selected=e.getKey().equals(page);e.getValue().setBackground(shape(f?RED:selected?0xff691321:0x00000000,9,f?0xffff6270:0));}}
@@ -160,7 +230,7 @@ jobs:
               private void shelf(String title,int[] ids){
                   TextView h=text(title+"  ▌",24,WHITE,true);LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,u(36));hp.topMargin=u(10);body.addView(h,hp);
                   if(ids.length==0){body.addView(text("موردی برای نمایش نیست",20,MUTED,false),new LinearLayout.LayoutParams(-1,u(80)));return;}
-                  HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setClipToPadding(false);hs.setFocusable(false);
+                  HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);hs.setFillViewport(true);hs.setClipToPadding(false);hs.setFocusable(false);
                   LinearLayout cards=new LinearLayout(this);cards.setOrientation(LinearLayout.HORIZONTAL);cards.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);cards.setPadding(u(4),u(5),u(4),u(5));cards.setClipChildren(false);hs.addView(cards,new FrameLayout.LayoutParams(-2,-2));
                   body.addView(hs,new LinearLayout.LayoutParams(-1,u(116)));
                   for(int i:ids){
@@ -200,7 +270,7 @@ jobs:
                   controls.getChildAt(2).requestFocus();
               }
               private void exitPlayer(){if(player!=null){int pos=player.getCurrentPosition();if(pos>0&&pos<player.getDuration()-700)progress.put(playing,pos);persist();player.stopPlayback();}home();}
-              @Override public void onBackPressed(){if(playingNow){exitPlayer();}else if(!page.equals("home")){page="home";render();nav.get("home").requestFocus();}else super.onBackPressed();}
+              @Override public void onBackPressed(){if(loginVisible){super.onBackPressed();}else if(playingNow){exitPlayer();}else if(!page.equals("home")){page="home";render();nav.get("home").requestFocus();}else super.onBackPressed();}
               @Override protected void onPause(){super.onPause();if(playingNow&&player!=null){int p=player.getCurrentPosition();if(p>0)progress.put(playing,p);persist();player.pause();}}
               private static final class Art extends View {
                   final int index; final Paint paint=new Paint(3);
@@ -251,12 +321,12 @@ jobs:
           zip -q -j unsigned.apk dex/classes.dex
           "$sdk/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore "$RUNNER_TEMP/demo.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Pooyan TV Offline Demo"
-          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/demo.jks" --ks-pass pass:android --key-pass pass:android --out dist/PooyanTV2-Offline-Demo1.apk aligned.apk
-          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo1.apk
-          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo1.apk
+          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/demo.jks" --ks-pass pass:android --key-pass pass:android --out dist/PooyanTV2-Offline-Demo2.apk aligned.apk
+          "$sdk/apksigner" verify --verbose dist/PooyanTV2-Offline-Demo2.apk
+          "$sdk/aapt2" dump badging dist/PooyanTV2-Offline-Demo2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PooyanTV2-Offline-Demo1
-          path: dist/PooyanTV2-Offline-Demo1.apk
+          name: PooyanTV2-Offline-Demo2
+          path: dist/PooyanTV2-Offline-Demo2.apk
           if-no-files-found: error
           retention-days: 7
